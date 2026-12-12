@@ -202,7 +202,7 @@ async function main() {
       }
       await new Promise((res) => setTimeout(res, 50));
     }
-    assert.ok(received, "regular DO must receive callback via execute()");
+    assert.ok(received, "regular Durable Actor must receive callback via execute()");
     assert.equal(received.state, "resolved");
     assert.equal(received.value, 84);
 
@@ -226,7 +226,7 @@ async function main() {
     assert.equal(missing.reg, null);
   }
 
-  console.log("ok: all 11 live multi-group (APP + MATH + plain CallerDo) Durable Objects + Cluster Worker + D1 + task halt e2e tests passed");
+  console.log("ok: all 11 live multi-group (APP + MATH + plain CallerDo) Durable Actors + Cluster Worker + D1 + task halt e2e tests passed");
 }
 
 main().catch((e) => {

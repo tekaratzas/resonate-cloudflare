@@ -914,7 +914,7 @@ function renderSpanInspector(s) {
       <div class="k">Span ID</div><div class="v">\${esc(s.spanId)}</div>
       <div class="k">Trace ID</div><div class="v">\${esc(s.traceId)}</div>
       \${s.parentSpanId ? '<div class="k">Parent</div><div class="v">' + esc(s.parentSpanId) + "</div>" : ""}
-      \${s.peerSpanId ? '<div class="k">Target DO</div><div class="v"><button class="link-pill" id="openPeerDo">' + esc(s.peerSpanId) + " →</button></div>" : ""}
+      \${s.peerSpanId ? '<div class="k">Target Actor</div><div class="v"><button class="link-pill" id="openPeerDo">' + esc(s.peerSpanId) + " →</button></div>" : ""}
     </div>
     \${settleable ? \`
       <div class="settle-box">
