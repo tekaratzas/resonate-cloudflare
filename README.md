@@ -1,4 +1,4 @@
-![Resonate on Terse Durable Actors: Millions of Tiny Workflow Engines](web/header.svg?v=2)
+![Resonate on Terse Durable Actors: Millions of Tiny Workflow Engines](web/durable-actors-header.svg)
 
 Durable execution on Terse Durable Actors. Each workflow is one Durable Actor instance in its own SQLite database.
 
