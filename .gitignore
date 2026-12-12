@@ -1,4 +1,5 @@
 node_modules
+.durable-actors
 .wrangler
 .dev.vars
 dist

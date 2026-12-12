@@ -1,4 +1,16 @@
+import { and, asc, eq, isNotNull, lte, ne, notInArray, sql } from "drizzle-orm";
+import type { SqliteRemoteDatabase } from "drizzle-orm/sqlite-proxy";
 import { parentOf } from "./id.js";
+import {
+  STORE_MIGRATION_STATEMENTS,
+  callbackExternal,
+  callbackInternal,
+  outbox,
+  promiseExternal,
+  promiseInternal,
+  storeSchema,
+  task,
+} from "./schema.js";
 
 export type PromiseState = "pending" | "resolved" | "rejected" | "rejected_canceled" | "rejected_timedout";
 export type SettledState = Exclude<PromiseState, "pending">;
@@ -57,155 +69,53 @@ export interface OutboxEntry {
   exhausted: boolean;
 }
 
-export interface SqlLike {
-  exec(query: string, ...bindings: unknown[]): { toArray(): unknown[] };
+export type StoreDb = SqliteRemoteDatabase<typeof storeSchema>;
+
+export interface ExecLike {
+  exec(sql: string, ...bindings: any[]): unknown;
 }
 
-interface PromiseRow {
-  id: string;
-  state: PromiseState;
-  param: string | null;
-  value: string | null;
-  tags: string;
-  timeout_at: number;
-  created_at: number;
-  settled_at: number | null;
-  attempts?: number;
-  next_attempt_at?: number | null;
-  last_error?: string | null;
-}
+type InternalRow = typeof promiseInternal.$inferSelect;
+type ExternalRow = typeof promiseExternal.$inferSelect;
+type TaskRow = typeof task.$inferSelect;
 
-interface OutboxRow {
-  key: string;
-  kind: OutboxKind;
-  address: string;
-  payload: string;
-  attempts: number;
-}
+export const MIGRATION = STORE_MIGRATION_STATEMENTS.join(";\n");
 
-interface TaskRow {
-  state: TaskState;
-  retries: number;
-  retry_limit: number;
-  retry_timeout_at: number | null;
-  lease_timeout_at: number | null;
-  last_error: string | null;
-}
-
-const TASK_COLS = "state, retries, retry_limit, retry_timeout_at, lease_timeout_at, last_error";
-
-const PROMISE_COLS = `
-  id         TEXT    PRIMARY KEY,
-  state      TEXT    NOT NULL DEFAULT 'pending'
-             CHECK (state IN ('pending','resolved','rejected','rejected_canceled','rejected_timedout')),
-  param      TEXT,
-  value      TEXT,
-  tags       TEXT    NOT NULL DEFAULT '{}',
-  timeout_at INTEGER NOT NULL,
-  created_at INTEGER NOT NULL,
-  settled_at INTEGER
-`;
-
-const PROMISE_CHECKS = `
-  CHECK ((state <> 'pending') = (settled_at IS NOT NULL)),
-  CHECK (state <> 'pending' OR value IS NULL)
-`;
-
-export const MIGRATION = `
-CREATE TABLE IF NOT EXISTS __resonate_v1_promise_internal (
-  ${PROMISE_COLS},
-  attempts        INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-  next_attempt_at INTEGER,
-  last_error      TEXT,
-  ${PROMISE_CHECKS},
-  CHECK (state = 'pending' OR next_attempt_at IS NULL)
-);
-CREATE INDEX IF NOT EXISTS __resonate_v1_internal_timeout
-  ON __resonate_v1_promise_internal (timeout_at) WHERE state = 'pending';
-CREATE INDEX IF NOT EXISTS __resonate_v1_internal_retry
-  ON __resonate_v1_promise_internal (next_attempt_at) WHERE state = 'pending' AND next_attempt_at IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS __resonate_v1_promise_external (
-  ${PROMISE_COLS},
-  ${PROMISE_CHECKS}
-);
-
-CREATE TABLE IF NOT EXISTS __resonate_v1_callback_internal (
-  awaited_id TEXT PRIMARY KEY
-);
-
-CREATE TABLE IF NOT EXISTS __resonate_v1_callback_external (
-  awaited_id TEXT NOT NULL,
-  address    TEXT NOT NULL,
-  PRIMARY KEY (awaited_id, address)
-);
-
-CREATE TABLE IF NOT EXISTS __resonate_v1_outbox (
-  key             TEXT    PRIMARY KEY,
-  kind            TEXT    NOT NULL CHECK (kind IN ('create','registerCallback','execute')),
-  address         TEXT    NOT NULL,
-  payload         TEXT    NOT NULL,
-  state           INTEGER NOT NULL DEFAULT 1 CHECK (state IN (1, 2)),
-  next_attempt_at INTEGER,
-  attempts        INTEGER NOT NULL DEFAULT 0,
-  CHECK (state = 1 OR next_attempt_at IS NULL)
-);
-CREATE INDEX IF NOT EXISTS __resonate_v1_outbox_due
-  ON __resonate_v1_outbox (next_attempt_at) WHERE state = 1 AND next_attempt_at IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS __resonate_v1_task (
-  id               INTEGER PRIMARY KEY CHECK (id = 1),
-  state            TEXT    NOT NULL CHECK (state IN ('pending','acquired','suspended','halted','fulfilled')),
-  retries          INTEGER NOT NULL DEFAULT 0 CHECK (retries >= 0),
-  retry_limit      INTEGER NOT NULL DEFAULT 5 CHECK (retry_limit > 0),
-  retry_timeout_at INTEGER,
-  lease_timeout_at INTEGER,
-  last_error       TEXT,
-  CHECK (state = 'acquired' OR lease_timeout_at IS NULL),
-  CHECK (state <> 'acquired' OR lease_timeout_at IS NOT NULL),
-  CHECK (retry_timeout_at IS NULL OR state = 'pending'),
-  CHECK (state NOT IN ('suspended','fulfilled') OR retries = 0),
-  CHECK (state NOT IN ('pending','acquired') OR retries < retry_limit)
-);
-`;
-
-const OUTBOX_READY = `
-  state = 1 AND next_attempt_at IS NOT NULL
-  AND NOT (
-    kind = 'registerCallback'
+const outboxReadyCondition = () =>
+  sql`${outbox.state} = 1 AND ${outbox.nextAttemptAt} IS NOT NULL AND NOT (
+    ${outbox.kind} = 'registerCallback'
     AND EXISTS (
       SELECT 1 FROM __resonate_v1_outbox c
-      WHERE c.key = 'create:' || substr(__resonate_v1_outbox.key, 10) AND c.state = 1
+      WHERE c.key = 'create:' || substr(${outbox.key}, 10) AND c.state = 1
     )
-  )
-`;
+  )`;
 
 function toJson(v: unknown): string | null {
   return v === undefined ? null : (JSON.stringify(v) ?? null);
 }
 
-function recordOf(r: PromiseRow): PromiseRecord {
+function recordOf(r: InternalRow | ExternalRow): PromiseRecord {
   const rec: PromiseRecord = {
     id: r.id,
-    state: r.state,
+    state: r.state as PromiseState,
     tags: JSON.parse(r.tags),
-    timeoutAt: r.timeout_at,
-    createdAt: r.created_at,
+    timeoutAt: r.timeoutAt,
+    createdAt: r.createdAt,
   };
   if (r.param !== null) rec.param = JSON.parse(r.param);
   if (r.value !== null) rec.value = JSON.parse(r.value);
-  if (r.settled_at !== null) rec.settledAt = r.settled_at;
-  if (r.attempts) rec.attempts = r.attempts;
-  if (r.next_attempt_at != null) rec.nextAttemptAt = r.next_attempt_at;
-  if (r.last_error != null) rec.lastError = r.last_error;
+  if (r.settledAt !== null) rec.settledAt = r.settledAt;
+  if ("attempts" in r && r.attempts) rec.attempts = r.attempts;
+  if ("nextAttemptAt" in r && r.nextAttemptAt != null) rec.nextAttemptAt = r.nextAttemptAt;
+  if ("lastError" in r && r.lastError != null) rec.lastError = r.lastError;
   return rec;
 }
 
 function taskOf(r: TaskRow): TaskRecord {
-  const t: TaskRecord = { state: r.state, retries: r.retries, retryLimit: r.retry_limit };
-  if (r.retry_timeout_at !== null) t.retryTimeoutAt = r.retry_timeout_at;
-  if (r.lease_timeout_at !== null) t.leaseTimeoutAt = r.lease_timeout_at;
-  if (r.last_error !== null) t.lastError = r.last_error;
+  const t: TaskRecord = { state: r.state as TaskState, retries: r.retries, retryLimit: r.retryLimit };
+  if (r.retryTimeoutAt !== null) t.retryTimeoutAt = r.retryTimeoutAt;
+  if (r.leaseTimeoutAt !== null) t.leaseTimeoutAt = r.leaseTimeoutAt;
+  if (r.lastError !== null) t.lastError = r.lastError;
   return t;
 }
 
@@ -214,418 +124,467 @@ export function backoffMs(attempts: number): number {
 }
 
 export class Store {
-  private inTxn = false;
-
   constructor(
-    private sql: SqlLike,
+    private db: StoreDb,
     readonly origin: string,
-    private txn: <T>(fn: () => T) => T = (fn) => fn(),
     private retentionMs = 86_400_000,
     private maxOutboxAttempts = 12,
     private retryLimit = 5,
   ) {}
 
-  static migrate(sql: SqlLike): void {
-    sql.exec(MIGRATION);
-  }
-
-  private tx<T>(fn: () => T): T {
-    if (this.inTxn) return fn();
-    this.inTxn = true;
-    try {
-      return this.txn(fn);
-    } finally {
-      this.inTxn = false;
+  static migrate(rawDb: ExecLike): void {
+    for (const statement of STORE_MIGRATION_STATEMENTS) {
+      rawDb.exec(statement);
     }
   }
 
-  createPromiseInternal(
+  async createPromiseInternal(
     id: string,
     param: unknown,
     tags: Record<string, string>,
     timeoutAt: number,
     now: number,
-  ): { promise: PromiseRecord; created: boolean } {
-    return this.tx(() => {
-      const expired = timeoutAt <= now;
-      const isTimer = tags["resonate:timer"] === "true";
-      const state: PromiseState = !expired ? "pending" : isTimer ? "resolved" : "rejected_timedout";
-      const row = this.first<PromiseRow>(
-        `INSERT OR IGNORE INTO __resonate_v1_promise_internal (id, state, param, value, tags, timeout_at, created_at, settled_at)
-         VALUES (?, ?, ?, NULL, ?, ?, ?, ?)
-         RETURNING *`,
+  ): Promise<{ promise: PromiseRecord; created: boolean }> {
+    const expired = timeoutAt <= now;
+    const isTimer = tags["resonate:timer"] === "true";
+    const state: PromiseState = !expired ? "pending" : isTimer ? "resolved" : "rejected_timedout";
+    const [row] = await this.db
+      .insert(promiseInternal)
+      .values({
         id,
         state,
-        toJson(param),
-        JSON.stringify(tags),
+        param: toJson(param),
+        value: null,
+        tags: JSON.stringify(tags),
         timeoutAt,
-        Math.min(timeoutAt, now),
-        expired ? timeoutAt : null,
-      );
-      if (!row) return { promise: this.getInternal(id)!, created: false };
-      const hasFunc = param !== null && typeof param === "object" && typeof (param as { func?: unknown }).func === "string";
-      if (id === this.origin && hasFunc) {
-        this.sql.exec(
-          `INSERT OR IGNORE INTO __resonate_v1_task (id, state, retries, retry_limit, retry_timeout_at, lease_timeout_at, last_error)
-           VALUES (1, ?, 0, ?, ?, NULL, NULL)`,
-          state === "pending" ? "pending" : "fulfilled",
-          this.retryLimit,
-          state === "pending" ? now : null,
-        );
-      }
-      return { promise: recordOf(row), created: true };
-    });
+        createdAt: Math.min(timeoutAt, now),
+        settledAt: expired ? timeoutAt : null,
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (!row) return { promise: (await this.getInternal(id))!, created: false };
+
+    const hasFunc = param !== null && typeof param === "object" && typeof (param as { func?: unknown }).func === "string";
+    if (id === this.origin && hasFunc) {
+      await this.db
+        .insert(task)
+        .values({
+          id: 1,
+          state: state === "pending" ? "pending" : "fulfilled",
+          retries: 0,
+          retryLimit: this.retryLimit,
+          retryTimeoutAt: state === "pending" ? now : null,
+          leaseTimeoutAt: null,
+          lastError: null,
+        })
+        .onConflictDoNothing();
+    }
+    return { promise: recordOf(row), created: true };
   }
 
-  createPromiseExternal(
+  async createPromiseExternal(
     id: string,
     param: unknown,
     tags: Record<string, string>,
     timeoutAt: number,
     now: number,
     address: string,
-  ): PromiseRecord {
-    return this.tx(() => {
-      const row = this.first<PromiseRow>(
-        `INSERT OR IGNORE INTO __resonate_v1_promise_external (id, state, param, value, tags, timeout_at, created_at, settled_at)
-         VALUES (?, 'pending', ?, NULL, ?, ?, ?, NULL)
-         RETURNING *`,
+  ): Promise<PromiseRecord> {
+    const [row] = await this.db
+      .insert(promiseExternal)
+      .values({
         id,
-        toJson(param),
-        JSON.stringify(tags),
+        state: "pending",
+        param: toJson(param),
+        value: null,
+        tags: JSON.stringify(tags),
         timeoutAt,
-        now,
-      );
-      if (!row) return this.getExternal(id)!;
-      this.enqueueOutbox(`create:${id}`, "create", address, { id, param, tags, timeoutAt }, now);
-      return recordOf(row);
-    });
+        createdAt: now,
+        settledAt: null,
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (!row) return (await this.getExternal(id))!;
+    await this.enqueueOutbox(`create:${id}`, "create", address, { id, param, tags, timeoutAt }, now);
+    return recordOf(row);
   }
 
-  settlePromiseInternal(
+  async settlePromiseInternal(
     id: string,
     state: SettledState,
     value: unknown,
     now: number,
-  ): { promise: PromiseRecord | undefined; transitioned: boolean; wake: boolean } {
-    return this.tx(() => {
-      const row = this.first<PromiseRow>(
-        `UPDATE __resonate_v1_promise_internal
-         SET state = ?2, value = ?3, settled_at = ?4, next_attempt_at = NULL
-         WHERE id = ?1 AND state = 'pending'
-         RETURNING *`,
-        id,
+  ): Promise<{ promise: PromiseRecord | undefined; transitioned: boolean; wake: boolean }> {
+    const [row] = await this.db
+      .update(promiseInternal)
+      .set({
         state,
-        toJson(value),
-        now,
-      );
-      if (!row) return { promise: this.getInternal(id), transitioned: false, wake: false };
-      const promise = recordOf(row);
-      if (id === this.origin) this.fulfillTask();
-      this.enqueueCallbacksExternal(promise, now);
-      const consumed = this.consumeCallbackInternal(id);
-      if (consumed) this.resumeTask(now);
-      return { promise, transitioned: true, wake: consumed && this.getTask()?.state !== "halted" };
-    });
+        value: toJson(value),
+        settledAt: now,
+        nextAttemptAt: null,
+      })
+      .where(and(eq(promiseInternal.id, id), eq(promiseInternal.state, "pending")))
+      .returning();
+    if (!row) return { promise: await this.getInternal(id), transitioned: false, wake: false };
+    const promise = recordOf(row);
+    if (id === this.origin) await this.fulfillTask();
+    await this.enqueueCallbacksExternal(promise, now);
+    const consumed = await this.consumeCallbackInternal(id);
+    if (consumed) await this.resumeTask(now);
+    const t = await this.getTask();
+    return { promise, transitioned: true, wake: consumed && t?.state !== "halted" };
   }
 
-  settlePromiseExternal(id: string, state: SettledState, value: unknown, settledAt: number, now = settledAt): boolean {
-    return this.tx(() => {
-      const row = this.first<PromiseRow>(
-        `UPDATE __resonate_v1_promise_external
-         SET state = ?2, value = ?3, settled_at = ?4
-         WHERE id = ?1 AND state = 'pending'
-         RETURNING *`,
-        id,
+  async settlePromiseExternal(
+    id: string,
+    state: SettledState,
+    value: unknown,
+    settledAt: number,
+    now = settledAt,
+  ): Promise<boolean> {
+    const [row] = await this.db
+      .update(promiseExternal)
+      .set({
         state,
-        toJson(value),
+        value: toJson(value),
         settledAt,
-      );
-      this.confirmOutbox(`create:${id}`);
-      this.confirmOutbox(`register:${id}`);
-      if (!row) return false;
-      const consumed = this.consumeCallbackInternal(id);
-      if (consumed) this.resumeTask(now);
-      return consumed && this.getTask()?.state !== "halted";
-    });
+      })
+      .where(and(eq(promiseExternal.id, id), eq(promiseExternal.state, "pending")))
+      .returning();
+    await this.confirmOutbox(`create:${id}`);
+    await this.confirmOutbox(`register:${id}`);
+    if (!row) return false;
+    const consumed = await this.consumeCallbackInternal(id);
+    if (consumed) await this.resumeTask(now);
+    const t = await this.getTask();
+    return consumed && t?.state !== "halted";
   }
 
-  registerCallbackExternal(awaitedId: string, address: string): PromiseRecord | undefined {
-    return this.tx(() => {
-      const promise = this.getInternal(awaitedId);
-      if (!promise) return undefined;
-      if (promise.state === "pending") {
-        this.sql.exec("INSERT OR IGNORE INTO __resonate_v1_callback_external (awaited_id, address) VALUES (?, ?)", awaitedId, address);
-      }
-      return promise;
-    });
+  async registerCallbackExternal(awaitedId: string, address: string): Promise<PromiseRecord | undefined> {
+    const promise = await this.getInternal(awaitedId);
+    if (!promise) return undefined;
+    if (promise.state === "pending") {
+      await this.db
+        .insert(callbackExternal)
+        .values({ awaitedId, address })
+        .onConflictDoNothing();
+    }
+    return promise;
   }
 
-  registerCallbackInternal(awaitedId: string): void {
-    this.tx(() => this.sql.exec("INSERT OR IGNORE INTO __resonate_v1_callback_internal (awaited_id) VALUES (?)", awaitedId));
+  async registerCallbackInternal(awaitedId: string): Promise<void> {
+    await this.db.insert(callbackInternal).values({ awaitedId }).onConflictDoNothing();
   }
 
-  awaitExternal(awaitedId: string, targetAddress: string, selfAddress: string, now: number): void {
-    this.tx(() => {
-      this.registerCallbackInternal(awaitedId);
-      this.enqueueOutbox(`register:${awaitedId}`, "registerCallback", targetAddress, { id: awaitedId, address: selfAddress }, now);
-    });
+  async awaitExternal(awaitedId: string, targetAddress: string, selfAddress: string, now: number): Promise<void> {
+    await this.registerCallbackInternal(awaitedId);
+    await this.enqueueOutbox(`register:${awaitedId}`, "registerCallback", targetAddress, { id: awaitedId, address: selfAddress }, now);
   }
 
-  clearCallbacksInternal(): void {
-    this.tx(() => this.sql.exec("DELETE FROM __resonate_v1_callback_internal"));
+  async clearCallbacksInternal(): Promise<void> {
+    await this.db.delete(callbackInternal);
   }
 
-  getInternal(id: string): PromiseRecord | undefined {
-    const r = this.first<PromiseRow>("SELECT * FROM __resonate_v1_promise_internal WHERE id = ?", id);
+  async getInternal(id: string): Promise<PromiseRecord | undefined> {
+    const [r] = await this.db.select().from(promiseInternal).where(eq(promiseInternal.id, id));
     return r ? recordOf(r) : undefined;
   }
 
-  getExternal(id: string): PromiseRecord | undefined {
-    const r = this.first<PromiseRow>("SELECT * FROM __resonate_v1_promise_external WHERE id = ?", id);
+  async getExternal(id: string): Promise<PromiseRecord | undefined> {
+    const [r] = await this.db.select().from(promiseExternal).where(eq(promiseExternal.id, id));
     return r ? recordOf(r) : undefined;
   }
 
-  getTask(): TaskRecord | undefined {
-    const r = this.first<TaskRow>(`SELECT ${TASK_COLS} FROM __resonate_v1_task WHERE id = 1`);
+  async getTask(): Promise<TaskRecord | undefined> {
+    const [r] = await this.db.select().from(task).where(eq(task.id, 1));
     return r ? taskOf(r) : undefined;
   }
 
-  acquireTask(now: number, leaseMs: number): boolean {
-    return this.tx(
-      () =>
-        this.first(
-          `UPDATE __resonate_v1_task
-           SET state = 'acquired', retry_timeout_at = NULL, lease_timeout_at = ?
-           WHERE id = 1 AND state = 'pending' AND retries < retry_limit
-           RETURNING 1`,
-          now + leaseMs,
-        ) !== undefined,
-    );
+  async acquireTask(now: number, leaseMs: number): Promise<boolean> {
+    const rows = await this.db
+      .update(task)
+      .set({ state: "acquired", retryTimeoutAt: null, leaseTimeoutAt: now + leaseMs })
+      .where(and(eq(task.id, 1), eq(task.state, "pending"), sql`${task.retries} < ${task.retryLimit}`))
+      .returning({ id: task.id });
+    return rows.length > 0;
   }
 
-  heartbeatTask(now: number, leaseMs: number): boolean {
-    return this.tx(
-      () =>
-        this.first(
-          `UPDATE __resonate_v1_task
-           SET lease_timeout_at = ?
-           WHERE id = 1 AND state = 'acquired'
-           RETURNING 1`,
-          now + leaseMs,
-        ) !== undefined,
-    );
+  async heartbeatTask(now: number, leaseMs: number): Promise<boolean> {
+    const rows = await this.db
+      .update(task)
+      .set({ leaseTimeoutAt: now + leaseMs })
+      .where(and(eq(task.id, 1), eq(task.state, "acquired")))
+      .returning({ id: task.id });
+    return rows.length > 0;
   }
 
-  suspendTask(): void {
-    this.tx(() =>
-      this.sql.exec(
-        `UPDATE __resonate_v1_task
-         SET state = 'suspended', retries = 0, retry_timeout_at = NULL, lease_timeout_at = NULL, last_error = NULL
-         WHERE id = 1 AND state = 'acquired'`,
-      ),
-    );
+  async suspendTask(): Promise<void> {
+    await this.db
+      .update(task)
+      .set({ state: "suspended", retries: 0, retryTimeoutAt: null, leaseTimeoutAt: null, lastError: null })
+      .where(and(eq(task.id, 1), eq(task.state, "acquired")));
   }
 
-  resumeTask(now: number): boolean {
-    return this.tx(
-      () =>
-        this.first(
-          `UPDATE __resonate_v1_task
-           SET state = 'pending', retry_timeout_at = ?
-           WHERE id = 1 AND state = 'suspended'
-           RETURNING 1`,
-          now,
-        ) !== undefined,
-    );
+  async resumeTask(now: number): Promise<boolean> {
+    const rows = await this.db
+      .update(task)
+      .set({ state: "pending", retryTimeoutAt: now })
+      .where(and(eq(task.id, 1), eq(task.state, "suspended")))
+      .returning({ id: task.id });
+    return rows.length > 0;
   }
 
-  releaseTask(now: number, reason: string): TaskRecord | undefined {
-    return this.tx(() => {
-      const cur = this.getTask();
-      if (!cur || cur.state === "fulfilled" || cur.state === "halted") return cur;
-      const nextRetries = cur.retries + 1;
-      const exhausted = nextRetries >= cur.retryLimit;
-      const row = this.first<TaskRow>(
-        `UPDATE __resonate_v1_task
-         SET state = ?1, retries = ?2, retry_timeout_at = ?3, lease_timeout_at = NULL, last_error = ?4
-         WHERE id = 1 AND state NOT IN ('fulfilled', 'halted')
-         RETURNING ${TASK_COLS}`,
-        exhausted ? "halted" : "pending",
-        nextRetries,
-        exhausted ? null : now + backoffMs(cur.retries),
-        reason,
-      );
-      return row ? taskOf(row) : this.getTask();
-    });
+  async releaseTask(now: number, reason: string): Promise<TaskRecord | undefined> {
+    const cur = await this.getTask();
+    if (!cur || cur.state === "fulfilled" || cur.state === "halted") return cur;
+    const nextRetries = cur.retries + 1;
+    const exhausted = nextRetries >= cur.retryLimit;
+    const [row] = await this.db
+      .update(task)
+      .set({
+        state: exhausted ? "halted" : "pending",
+        retries: nextRetries,
+        retryTimeoutAt: exhausted ? null : now + backoffMs(cur.retries),
+        leaseTimeoutAt: null,
+        lastError: reason,
+      })
+      .where(and(eq(task.id, 1), notInArray(task.state, ["fulfilled", "halted"])))
+      .returning();
+    return row ? taskOf(row) : await this.getTask();
   }
 
-  haltTask(reason?: string): { halted: boolean; task?: TaskRecord } {
-    return this.tx(() => {
-      const row = this.first<TaskRow>(
-        `UPDATE __resonate_v1_task
-         SET state = 'halted', retry_timeout_at = NULL, lease_timeout_at = NULL, last_error = COALESCE(?, last_error)
-         WHERE id = 1 AND state NOT IN ('fulfilled', 'halted')
-         RETURNING ${TASK_COLS}`,
-        reason ?? null,
-      );
-      return row ? { halted: true, task: taskOf(row) } : { halted: false, task: this.getTask() };
-    });
+  async haltTask(reason?: string): Promise<{ halted: boolean; task?: TaskRecord }> {
+    const [row] = await this.db
+      .update(task)
+      .set({
+        state: "halted",
+        retryTimeoutAt: null,
+        leaseTimeoutAt: null,
+        lastError: sql`COALESCE(${reason ?? null}, ${task.lastError})`,
+      })
+      .where(and(eq(task.id, 1), notInArray(task.state, ["fulfilled", "halted"])))
+      .returning();
+    return row ? { halted: true, task: taskOf(row) } : { halted: false, task: await this.getTask() };
   }
 
-  continueTask(now: number): { continued: boolean; task?: TaskRecord } {
-    return this.tx(() => {
-      const root = this.getInternal(this.origin);
-      if (!root || root.state !== "pending") return { continued: false, task: this.getTask() };
-      const row = this.first<TaskRow>(
-        `UPDATE __resonate_v1_task
-         SET state = 'pending', retries = 0, retry_timeout_at = ?, lease_timeout_at = NULL, last_error = NULL
-         WHERE id = 1 AND state = 'halted'
-         RETURNING ${TASK_COLS}`,
-        now,
-      );
-      if (!row) return { continued: false, task: this.getTask() };
-      this.sql.exec("UPDATE __resonate_v1_promise_internal SET attempts = 0, next_attempt_at = NULL, last_error = NULL WHERE state = 'pending'");
-      return { continued: true, task: taskOf(row) };
-    });
+  async continueTask(now: number): Promise<{ continued: boolean; task?: TaskRecord }> {
+    const root = await this.getInternal(this.origin);
+    if (!root || root.state !== "pending") return { continued: false, task: await this.getTask() };
+    const [row] = await this.db
+      .update(task)
+      .set({ state: "pending", retries: 0, retryTimeoutAt: now, leaseTimeoutAt: null, lastError: null })
+      .where(and(eq(task.id, 1), eq(task.state, "halted")))
+      .returning();
+    if (!row) return { continued: false, task: await this.getTask() };
+    await this.db
+      .update(promiseInternal)
+      .set({ attempts: 0, nextAttemptAt: null, lastError: null })
+      .where(eq(promiseInternal.state, "pending"));
+    return { continued: true, task: taskOf(row) };
   }
 
-  scheduleRetry(id: string, nextAttemptAt: number | null, lastError: string): void {
-    this.tx(() =>
-      this.sql.exec(
-        "UPDATE __resonate_v1_promise_internal SET attempts = attempts + 1, next_attempt_at = ?2, last_error = ?3 WHERE id = ?1 AND state = 'pending'",
-        id,
+  async scheduleRetry(id: string, nextAttemptAt: number | null, lastError: string): Promise<void> {
+    await this.db
+      .update(promiseInternal)
+      .set({
+        attempts: sql`${promiseInternal.attempts} + 1`,
         nextAttemptAt,
         lastError,
-      ),
-    );
+      })
+      .where(and(eq(promiseInternal.id, id), eq(promiseInternal.state, "pending")));
   }
 
-  claimOutbox(now: number): { entries: OutboxEntry[]; wake: boolean } {
-    return this.tx(() => {
-      const rows = this.all<OutboxRow>(
-        `SELECT key, kind, address, payload, attempts FROM __resonate_v1_outbox
-         WHERE ${OUTBOX_READY} AND next_attempt_at <= ?
-         ORDER BY next_attempt_at ASC, key ASC`,
-        now,
-      );
-      const entries: OutboxEntry[] = [];
-      let wake = false;
-      for (const r of rows) {
-        const payload = JSON.parse(r.payload) as { id?: string };
-        if (r.attempts >= this.maxOutboxAttempts) {
-          this.confirmOutbox(r.key);
-          if (payload.id && (r.kind === "create" || r.kind === "registerCallback")) {
-            if (this.settlePromiseExternal(payload.id, "rejected", "Outbox delivery exhausted", now)) wake = true;
-          }
-          continue;
+  async claimOutbox(now: number): Promise<{ entries: OutboxEntry[]; wake: boolean }> {
+    const rows = await this.db
+      .select()
+      .from(outbox)
+      .where(and(outboxReadyCondition(), lte(outbox.nextAttemptAt, now)))
+      .orderBy(asc(outbox.nextAttemptAt), asc(outbox.key));
+
+    const entries: OutboxEntry[] = [];
+    let wake = false;
+    for (const r of rows) {
+      const payload = JSON.parse(r.payload) as { id?: string };
+      if (r.attempts >= this.maxOutboxAttempts) {
+        await this.confirmOutbox(r.key);
+        if (payload.id && (r.kind === "create" || r.kind === "registerCallback")) {
+          if (await this.settlePromiseExternal(payload.id, "rejected", "Outbox delivery exhausted", now)) wake = true;
         }
-        const nextAttempts = r.attempts + 1;
-        const nextAt = now + backoffMs(r.attempts);
-        this.sql.exec("UPDATE __resonate_v1_outbox SET attempts = ?, next_attempt_at = ? WHERE key = ?", nextAttempts, nextAt, r.key);
-        entries.push({ key: r.key, kind: r.kind, address: r.address, payload, exhausted: nextAttempts >= this.maxOutboxAttempts });
+        continue;
       }
-      return { entries, wake };
-    });
+      const nextAttempts = r.attempts + 1;
+      const nextAt = now + backoffMs(r.attempts);
+      await this.db
+        .update(outbox)
+        .set({ attempts: nextAttempts, nextAttemptAt: nextAt })
+        .where(eq(outbox.key, r.key));
+      entries.push({
+        key: r.key,
+        kind: r.kind as OutboxKind,
+        address: r.address,
+        payload,
+        exhausted: nextAttempts >= this.maxOutboxAttempts,
+      });
+    }
+    return { entries, wake };
   }
 
-  confirmOutbox(key: string): void {
-    this.tx(() => this.sql.exec("UPDATE __resonate_v1_outbox SET state = 2, next_attempt_at = NULL WHERE key = ?", key));
+  async confirmOutbox(key: string): Promise<void> {
+    await this.db
+      .update(outbox)
+      .set({ state: 2, nextAttemptAt: null })
+      .where(eq(outbox.key, key));
   }
 
-  sweep(now: number, canCollect = true): { settled: PromiseRecord[]; wake: boolean; collected: boolean; taskChanged: boolean } {
-    return this.tx(() => {
-      const due = this.all<PromiseRow>(
-        `UPDATE __resonate_v1_promise_internal
-         SET state = CASE WHEN json_extract(tags, '$."resonate:timer"') = 'true' THEN 'resolved' ELSE 'rejected_timedout' END,
-             settled_at = timeout_at,
-             next_attempt_at = NULL
-         WHERE state = 'pending' AND timeout_at <= ?
-         RETURNING *`,
-        now,
-      );
-      let wake = false;
-      let taskChanged = false;
-      const wakeInternal = (id: string) => {
-        if (!this.consumeCallbackInternal(id)) return;
-        if (this.resumeTask(now)) taskChanged = true;
-        if (this.getTask()?.state !== "halted") wake = true;
-      };
-      const settled: PromiseRecord[] = [];
-      for (const r of due) {
-        const p = recordOf(r);
-        settled.push(p);
-        if (p.id === this.origin) {
-          this.fulfillTask();
-          taskChanged = true;
-        }
-        this.enqueueCallbacksExternal(p, now);
-        wakeInternal(p.id);
-      }
+  async hasDueOutbox(now: number): Promise<boolean> {
+    const [row] = await this.db
+      .select({ key: outbox.key })
+      .from(outbox)
+      .where(and(outboxReadyCondition(), lte(outbox.nextAttemptAt, now)))
+      .limit(1);
+    return row !== undefined;
+  }
 
-      const dueRetries = this.all<{ id: string }>(
-        `UPDATE __resonate_v1_promise_internal
-         SET next_attempt_at = NULL
-         WHERE state = 'pending' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?
-         RETURNING id`,
-        now,
-      );
-      for (const r of dueRetries) {
-        this.consumeCallbackInternal(r.id);
-        if (this.resumeTask(now)) taskChanged = true;
-        if (this.getTask()?.state !== "halted") wake = true;
-      }
+  async sweep(
+    now: number,
+    canCollect = true,
+  ): Promise<{ settled: PromiseRecord[]; wake: boolean; collected: boolean; taskChanged: boolean }> {
+    const due = await this.db
+      .update(promiseInternal)
+      .set({
+        state: sql`CASE WHEN json_extract(${promiseInternal.tags}, '$."resonate:timer"') = 'true' THEN 'resolved' ELSE 'rejected_timedout' END`,
+        settledAt: sql`${promiseInternal.timeoutAt}`,
+        nextAttemptAt: null,
+      })
+      .where(and(eq(promiseInternal.state, "pending"), lte(promiseInternal.timeoutAt, now)))
+      .returning();
 
-      const task = this.getTask();
-      if (task) {
-        if (task.state === "acquired" && task.leaseTimeoutAt !== undefined && task.leaseTimeoutAt <= now) {
-          this.releaseTask(now, "Task lease expired");
-          taskChanged = true;
-        } else if (task.state === "pending" && task.retryTimeoutAt !== undefined && task.retryTimeoutAt <= now) {
-          wake = true;
-        }
-      }
+    let wake = false;
+    let taskChanged = false;
+    const settled: PromiseRecord[] = [];
 
-      let collected = false;
-      const root = canCollect ? this.getInternal(this.origin) : undefined;
-      if (
-        root &&
-        root.state !== "pending" &&
-        root.settledAt !== undefined &&
-        root.settledAt + this.retentionMs <= now &&
-        this.first(`SELECT 1 FROM __resonate_v1_outbox WHERE ${OUTBOX_READY} LIMIT 1`) === undefined
-      ) {
-        for (const t of ["promise_internal", "promise_external", "callback_internal", "callback_external", "outbox", "task"]) {
-          this.sql.exec(`DELETE FROM __resonate_v1_${t}`);
-        }
+    for (const r of due) {
+      const p = recordOf(r);
+      settled.push(p);
+      if (p.id === this.origin) {
+        await this.fulfillTask();
+        taskChanged = true;
+      }
+      await this.enqueueCallbacksExternal(p, now);
+      if (await this.consumeCallbackInternal(p.id)) {
+        if (await this.resumeTask(now)) taskChanged = true;
+        if ((await this.getTask())?.state !== "halted") wake = true;
+      }
+    }
+
+    const dueRetries = await this.db
+      .update(promiseInternal)
+      .set({ nextAttemptAt: null })
+      .where(
+        and(
+          eq(promiseInternal.state, "pending"),
+          isNotNull(promiseInternal.nextAttemptAt),
+          lte(promiseInternal.nextAttemptAt, now),
+        ),
+      )
+      .returning({ id: promiseInternal.id });
+
+    for (const r of dueRetries) {
+      await this.consumeCallbackInternal(r.id);
+      if (await this.resumeTask(now)) taskChanged = true;
+      if ((await this.getTask())?.state !== "halted") wake = true;
+    }
+
+    const t = await this.getTask();
+    if (t) {
+      if (t.state === "acquired" && t.leaseTimeoutAt !== undefined && t.leaseTimeoutAt <= now) {
+        await this.releaseTask(now, "Task lease expired");
+        taskChanged = true;
+      } else if (t.state === "pending" && t.retryTimeoutAt !== undefined && t.retryTimeoutAt <= now) {
+        wake = true;
+      }
+    }
+
+    let collected = false;
+    const root = canCollect ? await this.getInternal(this.origin) : undefined;
+    if (root && root.state !== "pending" && root.settledAt !== undefined && root.settledAt + this.retentionMs <= now) {
+      const [pendingOutbox] = await this.db
+        .select({ key: outbox.key })
+        .from(outbox)
+        .where(outboxReadyCondition())
+        .limit(1);
+      if (!pendingOutbox) {
+        await this.db.delete(promiseInternal);
+        await this.db.delete(promiseExternal);
+        await this.db.delete(callbackInternal);
+        await this.db.delete(callbackExternal);
+        await this.db.delete(outbox);
+        await this.db.delete(task);
         collected = true;
       }
-      return { settled, wake, collected, taskChanged };
-    });
+    }
+
+    return { settled, wake, collected, taskChanged };
   }
 
-  nextAlarm(): number | undefined {
-    const r = this.first<Record<string, number | null>>(
-      `SELECT
-         (SELECT MIN(timeout_at) FROM __resonate_v1_promise_internal WHERE state = 'pending') AS a,
-         (SELECT MIN(next_attempt_at) FROM __resonate_v1_promise_internal WHERE state = 'pending' AND next_attempt_at IS NOT NULL) AS b,
-         (SELECT MIN(next_attempt_at) FROM __resonate_v1_outbox WHERE ${OUTBOX_READY}) AS c,
-         (SELECT retry_timeout_at FROM __resonate_v1_task WHERE state = 'pending' AND retry_timeout_at IS NOT NULL) AS d,
-         (SELECT lease_timeout_at FROM __resonate_v1_task WHERE state = 'acquired' AND lease_timeout_at IS NOT NULL) AS e,
-         (SELECT settled_at + ?2 FROM __resonate_v1_promise_internal
-          WHERE id = ?1 AND state <> 'pending' AND settled_at IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM __resonate_v1_outbox WHERE ${OUTBOX_READY})) AS f`,
-      this.origin,
-      this.retentionMs,
-    );
-    if (!r) return undefined;
-    const vals = Object.values(r).filter((v): v is number => v !== null);
+  async nextAlarm(): Promise<number | undefined> {
+    const [a] = await this.db
+      .select({ v: sql<number | null>`MIN(${promiseInternal.timeoutAt})` })
+      .from(promiseInternal)
+      .where(eq(promiseInternal.state, "pending"));
+    const [b] = await this.db
+      .select({ v: sql<number | null>`MIN(${promiseInternal.nextAttemptAt})` })
+      .from(promiseInternal)
+      .where(and(eq(promiseInternal.state, "pending"), isNotNull(promiseInternal.nextAttemptAt)));
+    const [c] = await this.db
+      .select({ v: sql<number | null>`MIN(${outbox.nextAttemptAt})` })
+      .from(outbox)
+      .where(outboxReadyCondition());
+    const [d] = await this.db
+      .select({ v: task.retryTimeoutAt })
+      .from(task)
+      .where(and(eq(task.state, "pending"), isNotNull(task.retryTimeoutAt)));
+    const [e] = await this.db
+      .select({ v: task.leaseTimeoutAt })
+      .from(task)
+      .where(and(eq(task.state, "acquired"), isNotNull(task.leaseTimeoutAt)));
+    const [pendingOutbox] = await this.db
+      .select({ key: outbox.key })
+      .from(outbox)
+      .where(outboxReadyCondition())
+      .limit(1);
+    let fVal: number | null = null;
+    if (!pendingOutbox) {
+      const [f] = await this.db
+        .select({ v: sql<number | null>`${promiseInternal.settledAt} + ${this.retentionMs}` })
+        .from(promiseInternal)
+        .where(
+          and(
+            eq(promiseInternal.id, this.origin),
+            ne(promiseInternal.state, "pending"),
+            isNotNull(promiseInternal.settledAt),
+          ),
+        );
+      fVal = f?.v ?? null;
+    }
+
+    const vals = [a?.v, b?.v, c?.v, d?.v, e?.v, fVal].filter((v): v is number => v !== null && v !== undefined);
     return vals.length ? Math.min(...vals) : undefined;
   }
 
-  spans(): { traceId: string; spans: Span[] } {
-    const internal = this.all<PromiseRow>("SELECT * FROM __resonate_v1_promise_internal ORDER BY created_at ASC, id ASC").map(recordOf);
-    const external = this.all<PromiseRow>("SELECT * FROM __resonate_v1_promise_external ORDER BY created_at ASC, id ASC").map(recordOf);
+  async spans(): Promise<{ traceId: string; spans: Span[] }> {
+    const internal = (
+      await this.db
+        .select()
+        .from(promiseInternal)
+        .orderBy(asc(promiseInternal.createdAt), asc(promiseInternal.id))
+    ).map(recordOf);
+    const external = (
+      await this.db
+        .select()
+        .from(promiseExternal)
+        .orderBy(asc(promiseExternal.createdAt), asc(promiseExternal.id))
+    ).map(recordOf);
     const root = internal.find((p) => p.id === this.origin);
     const traceId = root?.tags["resonate:trace"] ?? this.origin;
     const spans: Span[] = [];
@@ -683,42 +642,49 @@ export class Store {
     return { traceId, spans };
   }
 
-  private all<T>(q: string, ...args: unknown[]): T[] {
-    return this.sql.exec(q, ...args).toArray() as T[];
+  private async fulfillTask(): Promise<void> {
+    await this.db
+      .update(task)
+      .set({ state: "fulfilled", retries: 0, retryTimeoutAt: null, leaseTimeoutAt: null })
+      .where(and(eq(task.id, 1), ne(task.state, "fulfilled")));
   }
 
-  private first<T>(q: string, ...args: unknown[]): T | undefined {
-    return this.all<T>(q, ...args)[0];
+  private async consumeCallbackInternal(awaitedId: string): Promise<boolean> {
+    const rows = await this.db
+      .delete(callbackInternal)
+      .where(eq(callbackInternal.awaitedId, awaitedId))
+      .returning({ awaitedId: callbackInternal.awaitedId });
+    return rows.length > 0;
   }
 
-  private fulfillTask(): void {
-    this.sql.exec(
-      `UPDATE __resonate_v1_task
-       SET state = 'fulfilled', retries = 0, retry_timeout_at = NULL, lease_timeout_at = NULL
-       WHERE id = 1 AND state <> 'fulfilled'`,
-    );
-  }
-
-  private consumeCallbackInternal(awaitedId: string): boolean {
-    return this.first("DELETE FROM __resonate_v1_callback_internal WHERE awaited_id = ? RETURNING 1", awaitedId) !== undefined;
-  }
-
-  private enqueueCallbacksExternal(promise: PromiseRecord, now: number): void {
-    const cbs = this.all<{ address: string }>("DELETE FROM __resonate_v1_callback_external WHERE awaited_id = ? RETURNING address", promise.id);
+  private async enqueueCallbacksExternal(promise: PromiseRecord, now: number): Promise<void> {
+    const cbs = await this.db
+      .delete(callbackExternal)
+      .where(eq(callbackExternal.awaitedId, promise.id))
+      .returning({ address: callbackExternal.address });
     for (const cb of cbs) {
-      this.enqueueOutbox(`execute:${promise.id}:${cb.address}`, "execute", cb.address, { promise }, now);
+      await this.enqueueOutbox(`execute:${promise.id}:${cb.address}`, "execute", cb.address, { promise }, now);
     }
   }
 
-  private enqueueOutbox(key: string, kind: OutboxKind, address: string, payload: unknown, now: number): void {
-    this.sql.exec(
-      `INSERT OR IGNORE INTO __resonate_v1_outbox (key, kind, address, payload, state, next_attempt_at, attempts)
-       VALUES (?, ?, ?, ?, 1, ?, 0)`,
-      key,
-      kind,
-      address,
-      JSON.stringify(payload),
-      now,
-    );
+  private async enqueueOutbox(
+    key: string,
+    kind: OutboxKind,
+    address: string,
+    payload: unknown,
+    now: number,
+  ): Promise<void> {
+    await this.db
+      .insert(outbox)
+      .values({
+        key,
+        kind,
+        address,
+        payload: JSON.stringify(payload),
+        state: 1,
+        nextAttemptAt: now,
+        attempts: 0,
+      })
+      .onConflictDoNothing();
   }
 }

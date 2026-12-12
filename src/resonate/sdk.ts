@@ -221,22 +221,22 @@ export async function executeUntilBlocked<Env>(opts: {
   const inFlight = new Map<string, Promise<void>>();
   let woke = false;
   let haltReason: string | undefined;
-  const traceId = store.getInternal(store.origin)?.tags["resonate:trace"] ?? store.origin;
+  const traceId = (await store.getInternal(store.origin))?.tags["resonate:trace"] ?? store.origin;
 
   async function awaitInFlight(futures: Future<any>[]): Promise<void> {
     const active = futures.map((f) => inFlight.get(f.id)).filter((p): p is Promise<void> => p !== undefined);
     if (active.length > 0) await Promise.all(active);
   }
 
-  function settleInternal(id: string, res: Exclude<DriveResult, { status: "blocked" }>) {
+  async function settleInternal(id: string, res: Exclude<DriveResult, { status: "blocked" }>) {
     if (res.status === "resolved") {
       try {
-        return store.settlePromiseInternal(id, "resolved", res.value, now());
+        return await store.settlePromiseInternal(id, "resolved", res.value, now());
       } catch (e) {
-        return store.settlePromiseInternal(id, "rejected", toError(e).message, now());
+        return await store.settlePromiseInternal(id, "rejected", toError(e).message, now());
       }
     }
-    return store.settlePromiseInternal(id, "rejected", res.error.message, now());
+    return await store.settlePromiseInternal(id, "rejected", res.error.message, now());
   }
 
   async function runChild(
@@ -249,20 +249,20 @@ export async function executeUntilBlocked<Env>(opts: {
     const child = await drive(id, fn, fnArgs);
     if (child.status === "blocked") return;
     if (child.status === "rejected" && child.leaf) {
-      const cur = store.getInternal(id);
+      const cur = await store.getInternal(id);
       if (!cur || cur.state !== "pending") return;
       const delay = retryPolicy ? retryPolicy.next((cur.attempts ?? 0) + 1) : null;
       if (delay !== null && Number.isFinite(delay)) {
-        store.scheduleRetry(id, Math.trunc(now() + Math.max(0, delay)), child.error.message);
+        await store.scheduleRetry(id, Math.trunc(now() + Math.max(0, delay)), child.error.message);
         return;
       }
       if (onExhausted === "halt") {
-        store.scheduleRetry(id, null, child.error.message);
+        await store.scheduleRetry(id, null, child.error.message);
         haltReason ??= child.error.message;
         return;
       }
     }
-    const settled = settleInternal(id, child);
+    const settled = await settleInternal(id, child);
     if (settled.wake) woke = true;
     if (settled.transitioned && settled.promise) {
       onSettled?.(settled.promise);
@@ -275,9 +275,9 @@ export async function executeUntilBlocked<Env>(opts: {
     await awaitInFlight(futures);
     let blocked = false;
     for (const f of futures) {
-      const p = store.getInternal(f.id);
+      const p = await store.getInternal(f.id);
       if (!p || p.state === "pending") {
-        store.registerCallbackInternal(f.id);
+        await store.registerCallbackInternal(f.id);
         blocked = true;
       }
     }
@@ -317,7 +317,7 @@ export async function executeUntilBlocked<Env>(opts: {
           resume = { ok: false, error: new RangeError("Timeout must be a finite number") };
         } else {
           const t = now();
-          const { promise } = store.createPromiseInternal(eff.id, undefined, {}, Math.trunc(t + Math.max(0, eff.timeout)), t);
+          const { promise } = await store.createPromiseInternal(eff.id, undefined, {}, Math.trunc(t + Math.max(0, eff.timeout)), t);
           const backingOff = promise.nextAttemptAt !== undefined && promise.nextAttemptAt > t;
           if (promise.state === "pending" && !backingOff && haltReason === undefined && !inFlight.has(eff.id)) {
             const task = runChild(eff.id, eff.fn, eff.args, eff.retryPolicy, eff.onExhausted).finally(() => inFlight.delete(eff.id));
@@ -332,9 +332,9 @@ export async function executeUntilBlocked<Env>(opts: {
           resume = { ok: false, error: new RangeError("Sleep duration must be a finite number") };
         } else {
           const t = now();
-          const { promise } = store.createPromiseInternal(eff.id, undefined, { "resonate:timer": "true" }, Math.trunc(t + Math.max(0, eff.ms)), t);
+          const { promise } = await store.createPromiseInternal(eff.id, undefined, { "resonate:timer": "true" }, Math.trunc(t + Math.max(0, eff.ms)), t);
           if (promise.state === "pending") {
-            store.registerCallbackInternal(eff.id);
+            await store.registerCallbackInternal(eff.id);
             return { status: "blocked" };
           }
           resume = unwrapSettled(promise);
@@ -344,7 +344,7 @@ export async function executeUntilBlocked<Env>(opts: {
           resume = { ok: false, error: new RangeError("Timeout must be a finite number") };
         } else {
           const t = now();
-          store.createPromiseInternal(eff.id, undefined, eff.tags, Math.trunc(t + Math.max(0, eff.timeout)), t);
+          await store.createPromiseInternal(eff.id, undefined, eff.tags, Math.trunc(t + Math.max(0, eff.timeout)), t);
           resume = { ok: true, value: new Future(eff.id, "internal") };
         }
       } else if (eff.kind === "beginRpc") {
@@ -360,7 +360,7 @@ export async function executeUntilBlocked<Env>(opts: {
           const address = `${target}/${externalId}`;
           const t = now();
           try {
-            store.createPromiseExternal(
+            await store.createPromiseExternal(
               externalId,
               { func: eff.func, args: eff.args },
               { ...eff.tags, "resonate:target": target, "resonate:trace": traceId },
@@ -380,7 +380,7 @@ export async function executeUntilBlocked<Env>(opts: {
         const vals: unknown[] = [];
         let firstErr: Error | undefined;
         for (const f of eff.futures) {
-          const p = f.scope === "internal" ? store.getInternal(f.id) : store.getExternal(f.id);
+          const p = f.scope === "internal" ? await store.getInternal(f.id) : await store.getExternal(f.id);
           if (!p || p.state === "pending") {
             pending.push(f);
           } else {
@@ -392,8 +392,8 @@ export async function executeUntilBlocked<Env>(opts: {
         if (pending.length > 0) {
           const t = now();
           for (const f of pending) {
-            if (f.scope === "external" && f.address) store.awaitExternal(f.id, f.address, selfAddress, t);
-            else store.registerCallbackInternal(f.id);
+            if (f.scope === "external" && f.address) await store.awaitExternal(f.id, f.address, selfAddress, t);
+            else await store.registerCallbackInternal(f.id);
           }
           onOutbox?.();
           return { status: "blocked" };
@@ -416,13 +416,13 @@ export async function executeUntilBlocked<Env>(opts: {
   let result: DriveResult;
   do {
     woke = false;
-    store.clearCallbacksInternal();
+    await store.clearCallbacksInternal();
     result = await drive(store.origin, workflow, args);
     while (inFlight.size > 0) await Promise.allSettled([...inFlight.values()]);
   } while (result.status === "blocked" && woke && haltReason === undefined);
   if (haltReason !== undefined) return { kind: "halted", reason: haltReason };
   if (result.status === "blocked") return { kind: "blocked" };
-  const settled = settleInternal(store.origin, result);
+  const settled = await settleInternal(store.origin, result);
   if (settled.transitioned && settled.promise) onSettled?.(settled.promise);
   onOutbox?.();
   return { kind: "settled" };

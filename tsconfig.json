@@ -6,8 +6,8 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["@cloudflare/workers-types", "node"],
+    "types": ["node"],
     "lib": ["es2022"]
   },
-  "include": ["src/resonate"]
+  "include": ["src", "scripts"]
 }

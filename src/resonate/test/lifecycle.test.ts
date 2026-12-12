@@ -1,26 +1,27 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { drizzle } from "drizzle-orm/sqlite-proxy";
 import { isValidId, joinId, parentOf, uuidv5 } from "../id.js";
+import { storeSchema } from "../schema.js";
 import { constant, executeUntilBlocked, exponential, linear, options, type Context, type Workflow } from "../sdk.js";
-import { Store, type OutboxEntry, type PromiseRecord, type SqlLike } from "../store.js";
+import { Store, type OutboxEntry, type PromiseRecord, type StoreDb } from "../store.js";
 
-function makeSql(): SqlLike {
-  const db = new DatabaseSync(":memory:");
-  return {
-    exec(query: string, ...bindings: unknown[]) {
-      if (bindings.length === 0 && query.includes("CREATE TABLE")) {
-        db.exec(query);
-        return { toArray: () => [] };
+function makeStoreDb(): { raw: DatabaseSync; db: StoreDb } {
+  const raw = new DatabaseSync(":memory:");
+  const db = drizzle(
+    async (query, params, method) => {
+      const stmt = raw.prepare(query);
+      const args = params.map((v) => (typeof v === "boolean" ? (v ? 1 : 0) : v)) as (string | number | null | Uint8Array)[];
+      if (method === "run") {
+        stmt.run(...args);
+        return { rows: [] };
       }
-      const stmt = db.prepare(query);
-      const args = bindings as (string | number | null | Uint8Array)[];
-      if (/^\s*SELECT\b|\bRETURNING\b/i.test(query)) {
-        return { toArray: () => stmt.all(...args) };
-      }
-      stmt.run(...args);
-      return { toArray: () => [] };
+      const rows = (stmt.all(...args) as Record<string, unknown>[]).map((r) => Object.values(r));
+      return { rows: method === "get" ? (rows[0] as any[]) : rows };
     },
-  };
+    { schema: storeSchema },
+  );
+  return { raw, db };
 }
 
 class FakeDo {
@@ -32,14 +33,14 @@ class FakeDo {
     private cluster: FakeCluster,
     retentionMs = 10_000,
   ) {
-    const sql = makeSql();
-    Store.migrate(sql);
-    this.store = new Store(sql, id, undefined, retentionMs);
+    const { raw, db } = makeStoreDb();
+    Store.migrate(raw);
+    this.store = new Store(db, id, retentionMs);
   }
 
   async create(req: { id?: string; param?: unknown; tags?: Record<string, string>; timeoutAt?: number }): Promise<PromiseRecord> {
     const id = req.id ?? this.id;
-    const { promise, created } = this.store.createPromiseInternal(
+    const { promise, created } = await this.store.createPromiseInternal(
       id,
       req.param,
       req.tags ?? {},
@@ -49,23 +50,23 @@ class FakeDo {
     if (created && id === this.id && promise.state === "pending" && this.workflowOf(promise)) {
       await this.run();
     }
-    return this.store.getInternal(id)!;
+    return (await this.store.getInternal(id))!;
   }
 
   async settle(id: string, state: "resolved" | "rejected" | "rejected_canceled", value?: unknown): Promise<PromiseRecord | undefined> {
-    const res = this.store.settlePromiseInternal(id, state, value, this.cluster.now);
+    const res = await this.store.settlePromiseInternal(id, state, value, this.cluster.now);
     if (res.wake) await this.run();
     return res.promise;
   }
 
-  registerCallback(id: string, address: string) {
+  async registerCallback(id: string, address: string) {
     return this.store.registerCallbackExternal(id, address);
   }
 
   async execute(promise?: PromiseRecord): Promise<void> {
     let wake = promise === undefined;
     if (promise && promise.state !== "pending") {
-      if (this.store.settlePromiseExternal(promise.id, promise.state, promise.value, promise.settledAt ?? this.cluster.now, this.cluster.now)) {
+      if (await this.store.settlePromiseExternal(promise.id, promise.state, promise.value, promise.settledAt ?? this.cluster.now, this.cluster.now)) {
         wake = true;
       }
     }
@@ -73,12 +74,12 @@ class FakeDo {
   }
 
   async alarm(): Promise<void> {
-    const s = this.store.sweep(this.cluster.now);
+    const s = await this.store.sweep(this.cluster.now);
     if (s.wake) await this.run();
   }
 
   async flushOutbox(drop = false): Promise<OutboxEntry[]> {
-    const { entries, wake } = this.store.claimOutbox(this.cluster.now);
+    const { entries, wake } = await this.store.claimOutbox(this.cluster.now);
     if (wake) await this.run();
     if (drop) return entries;
     for (const e of entries) await this.deliver(e);
@@ -91,25 +92,25 @@ class FakeDo {
     if (entry.kind === "create") {
       const p = entry.payload as { id: string; param: unknown; tags: Record<string, string>; timeoutAt: number };
       const res = await peer.create(p);
-      this.store.confirmOutbox(entry.key);
+      await this.store.confirmOutbox(entry.key);
       if (res.state !== "pending") {
-        if (this.store.settlePromiseExternal(res.id, res.state, res.value, res.settledAt ?? this.cluster.now, this.cluster.now)) await this.run();
+        if (await this.store.settlePromiseExternal(res.id, res.state, res.value, res.settledAt ?? this.cluster.now, this.cluster.now)) await this.run();
       }
     } else if (entry.kind === "registerCallback") {
       const p = entry.payload as { id: string; address: string };
-      const res = peer.registerCallback(p.id, p.address);
-      this.store.confirmOutbox(entry.key);
+      const res = await peer.registerCallback(p.id, p.address);
+      await this.store.confirmOutbox(entry.key);
       if (!res) {
-        if (this.store.settlePromiseExternal(p.id, "rejected", "External promise not found", this.cluster.now, this.cluster.now)) await this.run();
+        if (await this.store.settlePromiseExternal(p.id, "rejected", "External promise not found", this.cluster.now, this.cluster.now)) await this.run();
       } else if (res.state !== "pending") {
-        if (this.store.settlePromiseExternal(res.id, res.state, res.value, res.settledAt ?? this.cluster.now, this.cluster.now)) {
+        if (await this.store.settlePromiseExternal(res.id, res.state, res.value, res.settledAt ?? this.cluster.now, this.cluster.now)) {
           await this.run();
         }
       }
     } else if (entry.kind === "execute") {
       const p = entry.payload as { promise: PromiseRecord };
       await peer.execute(p.promise);
-      this.store.confirmOutbox(entry.key);
+      await this.store.confirmOutbox(entry.key);
     }
   }
 
@@ -121,11 +122,11 @@ class FakeDo {
   }
 
   async run(): Promise<void> {
-    const root = this.store.getInternal(this.id);
+    const root = await this.store.getInternal(this.id);
     if (!root || root.state !== "pending") return;
     const wf = this.workflowOf(root);
     if (!wf) return;
-    if (!this.store.acquireTask(this.cluster.now, 30_000)) return;
+    if (!(await this.store.acquireTask(this.cluster.now, 30_000))) return;
     this.runCount++;
     const outcome = await executeUntilBlocked({
       store: this.store,
@@ -135,8 +136,8 @@ class FakeDo {
       workflow: wf.fn,
       args: wf.args,
     });
-    if (outcome.kind === "halted") this.store.haltTask(outcome.reason);
-    else if (outcome.kind === "blocked") this.store.suspendTask();
+    if (outcome.kind === "halted") await this.store.haltTask(outcome.reason);
+    else if (outcome.kind === "blocked") await this.store.suspendTask();
   }
 
   get runs() {
@@ -310,7 +311,7 @@ async function main() {
     const c = new FakeCluster(workflows);
     const d = c.get("cd1");
     await d.create({ param: { func: "countdown", args: [3] } });
-    assert.equal(d.store.getInternal("cd1")!.state, "pending");
+    assert.equal((await d.store.getInternal("cd1"))!.state, "pending");
     assert.deepEqual(stepCalls, ["cd:cd1:3"]);
     c.now += 1000;
     await d.alarm();
@@ -320,7 +321,7 @@ async function main() {
     assert.deepEqual(stepCalls, ["cd:cd1:3", "cd:cd1:2", "cd:cd1:1"]);
     c.now += 1000;
     await d.alarm();
-    const done = d.store.getInternal("cd1")!;
+    const done = (await d.store.getInternal("cd1"))!;
     assert.equal(done.state, "resolved");
     assert.deepEqual(done.value, [3, 2, 1]);
     assert.equal(stepCalls.length, 3);
@@ -330,32 +331,32 @@ async function main() {
     const c = new FakeCluster(workflows);
     const d = c.get("nested1");
     await d.create({ param: { func: "nestedRun", args: [4] } });
-    assert.equal(d.store.getInternal("nested1")!.state, "pending");
+    assert.equal((await d.store.getInternal("nested1"))!.state, "pending");
     c.now += 500;
     await d.alarm();
-    assert.equal(d.store.getInternal("nested1")!.state, "resolved");
-    assert.equal(d.store.getInternal("nested1")!.value, 50);
+    assert.equal((await d.store.getInternal("nested1"))!.state, "resolved");
+    assert.equal((await d.store.getInternal("nested1"))!.value, 50);
   }
 
   {
     const c = new FakeCluster(workflows);
     const d = c.get("err1");
     await d.create({ param: { func: "catchStepError", args: [] } });
-    assert.equal(d.store.getInternal("err1")!.state, "resolved");
-    assert.equal(d.store.getInternal("err1")!.value, "caught:boom");
+    assert.equal((await d.store.getInternal("err1"))!.state, "resolved");
+    assert.equal((await d.store.getInternal("err1"))!.value, "caught:boom");
   }
 
   {
     const c = new FakeCluster(workflows);
     const d = c.get("fan1");
     await d.create({ param: { func: "fanout", args: [[1, 2, 3]] } });
-    assert.equal(d.store.getInternal("fan1")!.state, "pending");
+    assert.equal((await d.store.getInternal("fan1"))!.state, "pending");
     const expectedFirst = await uuidv5("fan1:1");
-    assert.ok(d.store.getExternal(expectedFirst));
+    assert.ok(await d.store.getExternal(expectedFirst));
     await c.drainOutboxes();
     assert.ok(c.dos.has(expectedFirst));
-    assert.equal(d.store.getInternal("fan1")!.state, "resolved");
-    assert.deepEqual(d.store.getInternal("fan1")!.value, [2, 4, 6]);
+    assert.equal((await d.store.getInternal("fan1"))!.state, "resolved");
+    assert.deepEqual((await d.store.getInternal("fan1"))!.value, [2, 4, 6]);
   }
 
   {
@@ -363,40 +364,40 @@ async function main() {
     const d = c.get("single1");
     await d.create({ param: { func: "singleAll", args: [7] } });
     await c.drainOutboxes();
-    assert.deepEqual(d.store.getInternal("single1")!.value, [14]);
+    assert.deepEqual((await d.store.getInternal("single1"))!.value, [14]);
   }
 
   {
     const c = new FakeCluster(workflows);
     const d = c.get("ff1");
     await d.create({ param: { func: "fireAndForget", args: [9] } });
-    assert.equal(d.store.getInternal("ff1")!.state, "resolved");
-    const childId = d.store.getInternal("ff1")!.value as string;
+    assert.equal((await d.store.getInternal("ff1"))!.state, "resolved");
+    const childId = (await d.store.getInternal("ff1"))!.value as string;
     const claimed = await d.flushOutbox();
     assert.equal(claimed.length, 1);
     assert.equal(claimed[0].kind, "create");
-    assert.equal(c.dos.get(childId)!.store.getInternal(childId)!.value, 18);
+    assert.equal((await c.dos.get(childId)!.store.getInternal(childId))!.value, 18);
   }
 
   {
     const c = new FakeCluster(workflows);
     const a = c.get("raceA");
     await a.create({ param: { func: "rpcWithOverride", args: ["shared-child", 21] } });
-    const nextBefore = a.store.nextAlarm();
+    const nextBefore = await a.store.nextAlarm();
     assert.equal(nextBefore, c.now);
     const dropped = await a.flushOutbox(true);
     assert.equal(dropped.length, 1);
     assert.equal(dropped[0].kind, "create");
-    const nextAfterDrop = a.store.nextAlarm()!;
+    const nextAfterDrop = (await a.store.nextAlarm())!;
     assert.ok(nextAfterDrop > c.now, "nextAlarm must not spin on blocked registerCallback");
 
     await c.get("shared-child").create({ param: { func: "double", args: [21] } });
-    assert.equal(c.get("shared-child").store.getInternal("shared-child")!.state, "resolved");
+    assert.equal((await c.get("shared-child").store.getInternal("shared-child"))!.state, "resolved");
 
     c.now = nextAfterDrop;
     await c.drainOutboxes();
-    assert.equal(a.store.getInternal("raceA")!.state, "resolved");
-    assert.equal(a.store.getInternal("raceA")!.value, 42);
+    assert.equal((await a.store.getInternal("raceA"))!.state, "resolved");
+    assert.equal((await a.store.getInternal("raceA"))!.value, 42);
   }
 
   {
@@ -404,9 +405,9 @@ async function main() {
     const a = c.get("dupA");
     await a.create({ param: { func: "rpcWithOverride", args: ["child-dup", 5] } });
     await c.drainOutboxes();
-    assert.equal(a.store.getInternal("dupA")!.value, 10);
+    assert.equal((await a.store.getInternal("dupA"))!.value, 10);
     const runsBefore = a.runs;
-    await a.execute(c.get("child-dup").store.getInternal("child-dup")!);
+    await a.execute((await c.get("child-dup").store.getInternal("child-dup"))!);
     assert.equal(a.runs, runsBefore);
   }
 
@@ -414,10 +415,10 @@ async function main() {
     const c = new FakeCluster(workflows);
     const a = c.get("hitl1");
     await a.create({ param: { func: "approval", args: [] } });
-    assert.equal(a.store.getInternal("hitl1")!.state, "pending");
+    assert.equal((await a.store.getInternal("hitl1"))!.state, "pending");
     await a.settle("hitl1:approve", "resolved", "yes-approved");
-    assert.equal(a.store.getInternal("hitl1")!.state, "resolved");
-    assert.equal(a.store.getInternal("hitl1")!.value, "yes-approved");
+    assert.equal((await a.store.getInternal("hitl1"))!.state, "resolved");
+    assert.equal((await a.store.getInternal("hitl1"))!.value, "yes-approved");
   }
 
   {
@@ -426,8 +427,8 @@ async function main() {
     await a.create({ param: { func: "approval", args: [] } });
     c.now += 5000;
     await a.alarm();
-    assert.equal(a.store.getInternal("hitl-to")!.state, "rejected");
-    assert.equal(a.store.getInternal("hitl-to")!.value, "rejected_timedout");
+    assert.equal((await a.store.getInternal("hitl-to"))!.state, "rejected");
+    assert.equal((await a.store.getInternal("hitl-to"))!.value, "rejected_timedout");
   }
 
   {
@@ -440,29 +441,29 @@ async function main() {
     assert.equal(a.runs, runsBefore, "early settle must not spuriously wake workflow");
     c.now += 500;
     await a.alarm();
-    assert.equal(a.store.getInternal("early1")!.state, "resolved");
-    assert.equal(a.store.getInternal("early1")!.value, "pre-settled");
+    assert.equal((await a.store.getInternal("early1"))!.state, "resolved");
+    assert.equal((await a.store.getInternal("early1"))!.value, "pre-settled");
   }
 
   {
     const c = new FakeCluster(workflows);
     const b2 = c.get("gc-pending");
     await b2.create({ tags: { "resonate:external": "true" } });
-    b2.registerCallback("gc-pending", "do://RESONATE/parent");
+    await b2.registerCallback("gc-pending", "do://RESONATE/parent");
     await b2.settle("gc-pending", "resolved", "ok");
     c.now += 20_000;
     await b2.alarm();
-    assert.ok(b2.store.getInternal("gc-pending"), "GC must wait while outbox execute is pending");
+    assert.ok(await b2.store.getInternal("gc-pending"), "GC must wait while outbox execute is pending");
     await b2.flushOutbox();
     await b2.alarm();
-    assert.equal(b2.store.getInternal("gc-pending"), undefined, "GC must collect once outbox is confirmed");
+    assert.equal(await b2.store.getInternal("gc-pending"), undefined, "GC must collect once outbox is confirmed");
   }
 
   {
     const c = new FakeCluster(workflows);
     const d = c.get("br-par");
     await d.create({ param: { func: "parallelBeginRun", args: [] } });
-    const done = d.store.getInternal("br-par")!;
+    const done = (await d.store.getInternal("br-par"))!;
     assert.equal(done.state, "resolved");
     const val = done.value as { vals: number[]; order: string[] };
     assert.deepEqual(val.vals, [10, 20]);
@@ -476,11 +477,11 @@ async function main() {
     const c = new FakeCluster(workflows);
     const d = c.get("br-mix");
     await d.create({ param: { func: "beginRunMixedSleep", args: [] } });
-    assert.equal(d.store.getInternal("br-mix")!.state, "pending");
+    assert.equal((await d.store.getInternal("br-mix"))!.state, "pending");
     assert.equal(stepCalls.filter((s) => s === "br:fast").length, 1);
     c.now += 500;
     await d.alarm();
-    const done = d.store.getInternal("br-mix")!;
+    const done = (await d.store.getInternal("br-mix"))!;
     assert.equal(done.state, "resolved");
     assert.deepEqual(done.value, ["slow-ok", "fast-ok"]);
     assert.equal(stepCalls.filter((s) => s === "br:fast").length, 1, "fast beginRun must be memoized across replay");
@@ -492,11 +493,11 @@ async function main() {
     const d = c.get("foo1");
     await d.create({ param: { func: "fooStructured", args: [] } });
     await c.drainOutboxes();
-    assert.equal(d.store.getInternal("foo1")!.state, "pending", "foo must stay pending while unawaited bar beginRuns sleep");
-    assert.equal(d.store.getInternal("foo1:1")!.state, "pending", "bar must not settle before its unawaited beginRun settles");
+    assert.equal((await d.store.getInternal("foo1"))!.state, "pending", "foo must stay pending while unawaited bar beginRuns sleep");
+    assert.equal((await d.store.getInternal("foo1:1"))!.state, "pending", "bar must not settle before its unawaited beginRun settles");
     c.now += 500;
     await d.alarm();
-    const done = d.store.getInternal("foo1")!;
+    const done = (await d.store.getInternal("foo1"))!;
     assert.equal(done.state, "resolved");
     assert.deepEqual(done.value, [12, 24, 36, 48, 60, 72, 84, 96, 108, 120]);
     for (let i = 1; i <= 10; i++) {
@@ -507,39 +508,39 @@ async function main() {
   {
     const c = new FakeCluster(workflows);
     const d = c.get("halt1");
-    d.store.createPromiseInternal("halt1", { func: "double", args: [5] }, {}, c.now + 600_000, c.now);
-    assert.equal(d.store.getTask()!.state, "pending");
+    await d.store.createPromiseInternal("halt1", { func: "double", args: [5] }, {}, c.now + 600_000, c.now);
+    assert.equal((await d.store.getTask())!.state, "pending");
     for (let i = 0; i < 5; i++) {
-      assert.equal(d.store.acquireTask(c.now, 30_000), true);
-      assert.equal(d.store.getTask()!.state, "acquired");
+      assert.equal(await d.store.acquireTask(c.now, 30_000), true);
+      assert.equal((await d.store.getTask())!.state, "acquired");
       if (i === 0) {
         c.now += 15_000;
-        assert.equal(d.store.heartbeatTask(c.now, 30_000), true);
-        assert.equal(d.store.getTask()!.leaseTimeoutAt, c.now + 30_000);
+        assert.equal(await d.store.heartbeatTask(c.now, 30_000), true);
+        assert.equal((await d.store.getTask())!.leaseTimeoutAt, c.now + 30_000);
       }
       c.now += 30_000;
-      d.store.sweep(c.now);
+      await d.store.sweep(c.now);
       if (i < 4) {
-        const t = d.store.getTask()!;
+        const t = (await d.store.getTask())!;
         assert.equal(t.state, "pending");
         assert.equal(t.retries, i + 1);
         c.now = t.retryTimeoutAt!;
       }
     }
-    const halted = d.store.getTask()!;
+    const halted = (await d.store.getTask())!;
     assert.equal(halted.state, "halted");
     assert.equal(halted.retries, 5);
     assert.equal(halted.retryTimeoutAt, undefined);
     assert.equal(halted.leaseTimeoutAt, undefined);
-    assert.equal(d.store.acquireTask(c.now, 30_000), false);
+    assert.equal(await d.store.acquireTask(c.now, 30_000), false);
 
-    const cont = d.store.continueTask(c.now);
+    const cont = await d.store.continueTask(c.now);
     assert.equal(cont.continued, true);
     assert.equal(cont.task!.state, "pending");
     assert.equal(cont.task!.retries, 0);
     await d.run();
-    assert.equal(d.store.getInternal("halt1")!.value, 10);
-    assert.equal(d.store.getTask()!.state, "fulfilled");
+    assert.equal((await d.store.getInternal("halt1"))!.value, 10);
+    assert.equal((await d.store.getTask())!.state, "fulfilled");
   }
 
   {
@@ -586,21 +587,21 @@ async function main() {
     const c = new FakeCluster(retryWorkflows);
     const d1 = c.get("retry-ok");
     await d1.create({ param: { func: "flaky", args: [] } });
-    assert.equal(d1.store.getInternal("retry-ok")!.state, "pending");
-    assert.equal(d1.store.getTask()!.state, "suspended");
-    assert.equal(d1.store.getInternal("retry-ok:1")!.attempts, 1);
-    assert.equal(d1.store.nextAlarm(), c.now + 1_000);
+    assert.equal((await d1.store.getInternal("retry-ok"))!.state, "pending");
+    assert.equal((await d1.store.getTask())!.state, "suspended");
+    assert.equal((await d1.store.getInternal("retry-ok:1"))!.attempts, 1);
+    assert.equal(await d1.store.nextAlarm(), c.now + 1_000);
 
     c.now += 1_000;
     await d1.alarm();
-    assert.equal(d1.store.getInternal("retry-ok:1")!.attempts, 2);
-    assert.equal(d1.store.nextAlarm(), c.now + 2_000);
+    assert.equal((await d1.store.getInternal("retry-ok:1"))!.attempts, 2);
+    assert.equal(await d1.store.nextAlarm(), c.now + 2_000);
 
     c.now += 2_000;
     await d1.alarm();
-    assert.equal(d1.store.getInternal("retry-ok")!.state, "resolved");
-    assert.equal(d1.store.getInternal("retry-ok")!.value, "ok-on-3");
-    assert.equal(d1.store.getTask()!.state, "fulfilled");
+    assert.equal((await d1.store.getInternal("retry-ok"))!.state, "resolved");
+    assert.equal((await d1.store.getInternal("retry-ok"))!.value, "ok-on-3");
+    assert.equal((await d1.store.getTask())!.state, "fulfilled");
 
     const d2 = c.get("retry-rej");
     await d2.create({ param: { func: "exhaustReject", args: [] } });
@@ -608,8 +609,8 @@ async function main() {
     await d2.alarm();
     c.now += 500;
     await d2.alarm();
-    assert.equal(d2.store.getInternal("retry-rej")!.state, "resolved");
-    assert.equal(d2.store.getInternal("retry-rej")!.value, "caught:always-fails");
+    assert.equal((await d2.store.getInternal("retry-rej"))!.state, "resolved");
+    assert.equal((await d2.store.getInternal("retry-rej"))!.value, "caught:always-fails");
 
     calls = 0;
     const d3 = c.get("retry-halt");
@@ -618,31 +619,31 @@ async function main() {
     await d3.alarm();
     c.now += 500;
     await d3.alarm();
-    assert.equal(d3.store.getInternal("retry-halt")!.state, "pending");
-    assert.equal(d3.store.getInternal("retry-halt:2")!.state, "pending");
-    assert.equal(d3.store.getTask()!.state, "halted");
-    assert.equal(d3.store.getTask()!.lastError, "downstream-down");
+    assert.equal((await d3.store.getInternal("retry-halt"))!.state, "pending");
+    assert.equal((await d3.store.getInternal("retry-halt:2"))!.state, "pending");
+    assert.equal((await d3.store.getTask())!.state, "halted");
+    assert.equal((await d3.store.getTask())!.lastError, "downstream-down");
     assert.equal(calls, 1, "step1 must not re-run");
 
     calls = 10;
-    const cont = d3.store.continueTask(c.now);
+    const cont = await d3.store.continueTask(c.now);
     assert.equal(cont.continued, true);
-    assert.equal(d3.store.getInternal("retry-halt:2")!.attempts, undefined);
+    assert.equal((await d3.store.getInternal("retry-halt:2"))!.attempts, undefined);
     await d3.run();
-    assert.equal(d3.store.getInternal("retry-halt")!.state, "resolved");
-    assert.equal(d3.store.getInternal("retry-halt")!.value, "step1+step2");
-    assert.equal(d3.store.getTask()!.state, "fulfilled");
+    assert.equal((await d3.store.getInternal("retry-halt"))!.state, "resolved");
+    assert.equal((await d3.store.getInternal("retry-halt"))!.value, "step1+step2");
+    assert.equal((await d3.store.getTask())!.state, "fulfilled");
   }
 
   {
     const c = new FakeCluster(workflows);
     const a = c.get("skewA");
     await a.create({ param: { func: "rpcWithOverride", args: ["skew-child", 3] } });
-    assert.equal(a.store.getTask()!.state, "suspended");
-    const wake = a.store.settlePromiseExternal("skew-child", "resolved", 6, c.now + 60_000, c.now);
+    assert.equal((await a.store.getTask())!.state, "suspended");
+    const wake = await a.store.settlePromiseExternal("skew-child", "resolved", 6, c.now + 60_000, c.now);
     assert.equal(wake, true);
-    assert.equal(a.store.getTask()!.state, "pending");
-    assert.equal(a.store.getTask()!.retryTimeoutAt, c.now, "skewed peer settledAt must not delay task resumption");
+    assert.equal((await a.store.getTask())!.state, "pending");
+    assert.equal((await a.store.getTask())!.retryTimeoutAt, c.now, "skewed peer settledAt must not delay task resumption");
   }
 
   {
@@ -669,24 +670,24 @@ async function main() {
     const d = c.get("unawaited-retry");
     await d.create({ param: { func: "bgRetryBeforeSleep", args: [] } });
     assert.equal(attempts, 1);
-    assert.equal(d.store.getTask()!.state, "suspended");
-    assert.equal(d.store.getInternal("unawaited-retry:1")!.state, "pending");
-    assert.equal(d.store.nextAlarm(), c.now + 1_000);
+    assert.equal((await d.store.getTask())!.state, "suspended");
+    assert.equal((await d.store.getInternal("unawaited-retry:1"))!.state, "pending");
+    assert.equal(await d.store.nextAlarm(), c.now + 1_000);
 
     c.now += 1_000;
     await d.alarm();
     assert.equal(attempts, 2, "alarm must wake suspended task for due retry even when blocked on another promise");
-    assert.equal(d.store.getInternal("unawaited-retry:1")!.state, "resolved");
-    assert.equal(d.store.getInternal("unawaited-retry:1")!.value, "bg-ok");
+    assert.equal((await d.store.getInternal("unawaited-retry:1"))!.state, "resolved");
+    assert.equal((await d.store.getInternal("unawaited-retry:1"))!.value, "bg-ok");
 
     c.now += 4_000;
     await d.alarm();
-    assert.equal(d.store.getInternal("unawaited-retry")!.state, "resolved");
-    assert.equal(d.store.getInternal("unawaited-retry")!.value, "bg-ok");
+    assert.equal((await d.store.getInternal("unawaited-retry"))!.state, "resolved");
+    assert.equal((await d.store.getInternal("unawaited-retry"))!.value, "bg-ok");
 
     const bad = c.get("bad-seg");
     await bad.create({ param: { func: "badDotSeg", args: [] } });
-    assert.equal(bad.store.getInternal("bad-seg")!.state, "rejected");
+    assert.equal((await bad.store.getInternal("bad-seg"))!.state, "rejected");
   }
 
   {
@@ -708,7 +709,7 @@ async function main() {
     assert.equal(exponential({ delay: 100, factor: 2, maxDelay: 60_000, maxRetries: 3 }).next(0), null);
   }
 
-  console.log("ok: all 22 deterministic multi-DO lifecycle, race, task halt, clock skew, ID & retry tests passed");
+  console.log("ok: all 22 deterministic Drizzle Store lifecycle, race, task halt, clock skew, ID & retry tests passed");
 }
 
 main().catch((e) => {

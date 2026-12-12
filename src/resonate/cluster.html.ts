@@ -3,43 +3,44 @@ export const CLUSTER_UI_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Resonate · Cloudflare Durable Objects</title>
+<title>Resonate · Terse Durable Actors</title>
 <style>
   :root {
-    --cf-orange: #f6821f;
-    --cf-orange-hover: #e5710e;
-    --cf-orange-soft: #fff4ea;
-    --cf-blue: #0051c3;
-    --cf-blue-soft: #eff5ff;
-    --bg: #f6f7f9;
-    --surface: #ffffff;
-    --surface-2: #fafbfc;
-    --border: #e2e5ea;
-    --border-strong: #cdd3dc;
-    --ink: #1d2433;
-    --ink-2: #4a5568;
-    --muted: #6b7688;
-    --ok: #15803d;
-    --ok-bg: #ecfdf3;
-    --ok-bd: #bbf7d0;
-    --pend: #b45309;
-    --pend-bg: #fffbeb;
-    --pend-bd: #fde68a;
-    --err: #be123c;
-    --err-bg: #fff1f2;
-    --err-bd: #fecdd3;
-    --wf: #f6821f;
-    --rpc: #0051c3;
-    --run: #6d28d9;
-    --sleep: #d97706;
-    --promise: #0f766e;
+    color-scheme: dark;
+    --terse-lime: #c9f46c;
+    --terse-lime-hover: #d6f88c;
+    --terse-lime-soft: rgba(201, 244, 108, 0.12);
+    --terse-iris: #a89bf4;
+    --terse-iris-soft: rgba(168, 155, 244, 0.14);
+    --bg: #121214;
+    --surface: #1c1c1f;
+    --surface-2: #26262a;
+    --border: #2a2a2e;
+    --border-strong: #36363b;
+    --ink: #f4f4f5;
+    --ink-2: #d4d4d8;
+    --muted: #a1a1aa;
+    --ok: #c9f46c;
+    --ok-bg: rgba(201, 244, 108, 0.12);
+    --ok-bd: rgba(201, 244, 108, 0.32);
+    --pend: #fbbf24;
+    --pend-bg: rgba(251, 191, 36, 0.12);
+    --pend-bd: rgba(251, 191, 36, 0.32);
+    --err: #ff9f9b;
+    --err-bg: rgba(255, 159, 155, 0.12);
+    --err-bd: rgba(255, 159, 155, 0.32);
+    --wf: #c9f46c;
+    --rpc: #a89bf4;
+    --run: #60a5fa;
+    --sleep: #fbbf24;
+    --promise: #2dd4bf;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 13px; -webkit-font-smoothing: antialiased; }
   button, input, select, textarea { font-family: inherit; font-size: 13px; color: var(--ink); }
-  a { color: var(--cf-blue); text-decoration: none; }
+  a { color: var(--terse-lime); text-decoration: none; }
   a:hover { text-decoration: underline; }
 
   .shell { display: grid; grid-template-columns: 228px 1fr; height: 100vh; }
@@ -52,9 +53,9 @@ export const CLUSTER_UI_HTML = `<!doctype html>
     display: flex; align-items: center; gap: 10px;
   }
   .brand-mark {
-    width: 28px; height: 28px; border-radius: 7px; background: var(--cf-orange);
-    display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 14px;
-    box-shadow: 0 1px 2px rgba(246,130,31,.35);
+    width: 28px; height: 28px; border-radius: 7px; background: var(--terse-lime);
+    display: grid; place-items: center; color: #121214; font-weight: 800; font-size: 14px;
+    box-shadow: 0 1px 2px rgba(201, 244, 108, 0.25);
   }
   .brand-title { font-weight: 700; font-size: 14px; line-height: 1.15; }
   .brand-sub { font-size: 11px; color: var(--muted); }
@@ -65,11 +66,11 @@ export const CLUSTER_UI_HTML = `<!doctype html>
     cursor: pointer; color: var(--ink-2); font-weight: 500; border: none; background: none; text-align: left;
     position: relative; width: 100%;
   }
-  .nav-item:hover { background: var(--bg); color: var(--ink); }
-  .nav-item.active { background: var(--cf-orange-soft); color: #b85300; font-weight: 600; }
+  .nav-item:hover { background: var(--surface-2); color: var(--ink); }
+  .nav-item.active { background: var(--terse-lime-soft); color: var(--terse-lime); font-weight: 600; }
   .nav-item.active::before {
     content: ""; position: absolute; left: -10px; top: 5px; bottom: 5px; width: 3px;
-    background: var(--cf-orange); border-radius: 0 3px 3px 0;
+    background: var(--terse-lime); border-radius: 0 3px 3px 0;
   }
   .nav-foot {
     margin-top: auto; padding: 12px 14px; border-top: 1px solid var(--border);
@@ -77,9 +78,9 @@ export const CLUSTER_UI_HTML = `<!doctype html>
   }
   .nav-foot-row { display: flex; align-items: center; justify-content: space-between; }
   .status-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; }
-  .status-dot.ok { background: #16a34a; }
-  .status-dot.pend { background: var(--cf-orange); }
-  .status-dot.err { background: #e11d48; }
+  .status-dot.ok { background: var(--terse-lime); }
+  .status-dot.pend { background: var(--pend); }
+  .status-dot.err { background: var(--err); }
 
   .content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .topbar {
@@ -87,18 +88,18 @@ export const CLUSTER_UI_HTML = `<!doctype html>
     padding: 0 24px; display: flex; align-items: center; gap: 12px; flex: none;
   }
   .crumbs { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); min-width: 0; }
-  .crumbs .crumb-link { color: var(--cf-blue); cursor: pointer; font-weight: 500; }
+  .crumbs .crumb-link { color: var(--terse-lime); cursor: pointer; font-weight: 500; }
   .crumbs .crumb-cur { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 
   .btn {
-    background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px;
+    background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 6px;
     padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
     display: inline-flex; align-items: center; gap: 6px; transition: background .12s, border-color .12s;
   }
-  .btn:hover { background: var(--bg); border-color: #aeb7c4; }
-  .btn.primary { background: var(--cf-orange); border-color: var(--cf-orange); color: #fff; }
-  .btn.primary:hover { background: var(--cf-orange-hover); border-color: var(--cf-orange-hover); }
+  .btn:hover { background: #303036; border-color: #4a4a52; }
+  .btn.primary { background: var(--terse-lime); border-color: var(--terse-lime); color: #121214; }
+  .btn.primary:hover { background: var(--terse-lime-hover); border-color: var(--terse-lime-hover); }
   .btn.ok { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok); }
   .btn.err { background: var(--err-bg); border-color: var(--err-bd); color: var(--err); }
   .btn.sm { padding: 3px 8px; font-size: 11px; }
@@ -111,7 +112,7 @@ export const CLUSTER_UI_HTML = `<!doctype html>
   .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
   .card {
     background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-    box-shadow: 0 1px 2px rgba(16,24,40,.03);
+    box-shadow: 0 1px 2px rgba(0,0,0,.25);
   }
   .kpi { padding: 14px 16px; }
   .kpi-label { font-size: 12px; color: var(--muted); font-weight: 500; }
@@ -125,16 +126,16 @@ export const CLUSTER_UI_HTML = `<!doctype html>
   .card-title { font-size: 14px; font-weight: 600; }
   .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .input, .select {
-    background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px;
+    background: var(--bg); border: 1px solid var(--border-strong); border-radius: 6px;
     padding: 6px 10px; font-size: 12px; outline: none;
   }
-  .input:focus, .select:focus { border-color: var(--cf-blue); box-shadow: 0 0 0 2px rgba(0,81,195,.12); }
+  .input:focus, .select:focus { border-color: var(--terse-lime); box-shadow: 0 0 0 2px rgba(201, 244, 108, 0.18); }
   .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 2px; }
   .seg button {
     border: none; background: none; padding: 4px 10px; border-radius: 4px;
-    font-size: 12px; font-weight: 500; color: var(--ink-2); cursor: pointer;
+    font-size: 12px; font-weight: 500; color: var(--muted); cursor: pointer;
   }
-  .seg button.active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .seg button.active { background: var(--surface-2); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
 
   table { width: 100%; border-collapse: collapse; }
   th {
@@ -143,7 +144,7 @@ export const CLUSTER_UI_HTML = `<!doctype html>
   }
   td { padding: 10px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
   tbody tr { cursor: pointer; transition: background .1s; }
-  tbody tr:hover { background: #f9fafc; }
+  tbody tr:hover { background: var(--surface-2); }
   tbody tr:last-child td { border-bottom: none; }
   .mono { font-family: var(--mono); font-size: 12px; }
   .pill {
@@ -166,8 +167,8 @@ export const CLUSTER_UI_HTML = `<!doctype html>
     border-bottom: 1px solid var(--border); cursor: pointer; align-items: center;
   }
   .wf-row:last-child { border-bottom: none; }
-  .wf-row:hover { background: #f9fafc; }
-  .wf-row.selected { background: var(--cf-orange-soft); }
+  .wf-row:hover { background: var(--surface-2); }
+  .wf-row.selected { background: var(--terse-lime-soft); }
   .wf-label {
     display: flex; align-items: center; gap: 6px; padding: 8px 10px;
     border-right: 1px solid var(--border); min-width: 0;
@@ -176,31 +177,31 @@ export const CLUSTER_UI_HTML = `<!doctype html>
     font-family: var(--mono); font-size: 10px; font-weight: 700; padding: 1px 6px;
     border-radius: 4px; text-transform: uppercase; flex: none;
   }
-  .kind.workflow { background: var(--cf-orange-soft); color: #b85300; }
-  .kind.rpc { background: var(--cf-blue-soft); color: var(--cf-blue); }
-  .kind.run { background: #f3e8ff; color: var(--run); }
+  .kind.workflow { background: var(--terse-lime-soft); color: var(--terse-lime); }
+  .kind.rpc { background: var(--terse-iris-soft); color: var(--terse-iris); }
+  .kind.run { background: rgba(96, 165, 250, 0.14); color: var(--run); }
   .kind.sleep { background: var(--pend-bg); color: var(--pend); }
-  .kind.promise { background: #ccfbf1; color: var(--promise); }
+  .kind.promise { background: rgba(45, 212, 191, 0.14); color: var(--promise); }
   .op { font-weight: 600; white-space: nowrap; }
   .sid { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .link-pill {
     font-family: var(--mono); font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
-    border: 1px solid #bfdbfe; background: var(--cf-blue-soft); color: var(--cf-blue); cursor: pointer; flex: none;
+    border: 1px solid rgba(168, 155, 244, 0.35); background: var(--terse-iris-soft); color: var(--terse-iris); cursor: pointer; flex: none;
   }
-  .link-pill:hover { background: #dbeafe; }
+  .link-pill:hover { background: rgba(168, 155, 244, 0.24); }
   .track { position: relative; height: 30px; margin: 0 12px; }
-  .gridline { position: absolute; top: 0; bottom: 0; width: 1px; background: #eef0f4; pointer-events: none; }
+  .gridline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); pointer-events: none; }
   .bar {
     position: absolute; top: 7px; height: 16px; border-radius: 4px; min-width: 5px;
-    display: flex; align-items: center; padding: 0 6px; font-family: var(--mono); font-size: 10px; font-weight: 600;
-    color: #fff; white-space: nowrap;
+    display: flex; align-items: center; padding: 0 6px; font-family: var(--mono); font-size: 10px; font-weight: 700;
+    color: #121214; white-space: nowrap;
   }
   .bar.workflow { background: var(--wf); }
   .bar.rpc { background: var(--rpc); }
   .bar.run { background: var(--run); }
   .bar.sleep { background: var(--sleep); }
   .bar.promise { background: var(--promise); }
-  .bar.pending { background-image: repeating-linear-gradient(-45deg, rgba(255,255,255,.25) 0 6px, transparent 6px 12px); }
+  .bar.pending { background-image: repeating-linear-gradient(-45deg, rgba(18,18,20,.25) 0 6px, transparent 6px 12px); }
   .bar.rejected, .bar.rejected_canceled, .bar.rejected_timedout { background: var(--err); }
   .dur-outside { position: absolute; top: 8px; font-family: var(--mono); font-size: 10px; color: var(--ink-2); white-space: nowrap; }
 
@@ -214,15 +215,15 @@ export const CLUSTER_UI_HTML = `<!doctype html>
     border-radius: 6px; font-family: var(--mono); font-size: 11px; overflow-x: auto; color: var(--ink);
   }
   .settle-box {
-    padding: 12px; border-radius: 8px; background: #f0fdfa; border: 1px solid #99f6e4;
+    padding: 12px; border-radius: 8px; background: rgba(45, 212, 191, 0.08); border: 1px solid rgba(45, 212, 191, 0.3);
     display: flex; flex-direction: column; gap: 8px;
   }
   .modal-bg {
-    position: fixed; inset: 0; background: rgba(15,23,42,.42); display: none;
+    position: fixed; inset: 0; background: rgba(0, 0, 0, .65); display: none;
     place-items: center; z-index: 50; padding: 16px;
   }
   .modal-bg.open { display: grid; }
-  .modal { width: 100%; max-width: 480px; background: var(--surface); border-radius: 10px; border: 1px solid var(--border); box-shadow: 0 20px 45px rgba(15,23,42,.22); overflow: hidden; }
+  .modal { width: 100%; max-width: 480px; background: var(--surface); border-radius: 10px; border: 1px solid var(--border-strong); box-shadow: 0 20px 45px rgba(0, 0, 0, .55); overflow: hidden; }
   .modal-body { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
   .field { display: flex; flex-direction: column; gap: 4px; }
   .field label { font-size: 12px; font-weight: 600; color: var(--ink-2); }
@@ -242,7 +243,7 @@ export const CLUSTER_UI_HTML = `<!doctype html>
       <div class="brand-mark">R</div>
       <div>
         <div class="brand-title">Resonate</div>
-        <div class="brand-sub">Cloudflare Durable Objects</div>
+        <div class="brand-sub">Terse Durable Actors</div>
       </div>
     </div>
     <div class="nav-group">
@@ -252,7 +253,7 @@ export const CLUSTER_UI_HTML = `<!doctype html>
       <button class="nav-item" data-view="functions">Functions</button>
     </div>
     <div class="nav-foot">
-      <div class="nav-foot-row"><span><span class="status-dot pend" id="idxDot"></span>D1 Index</span><span class="mono" id="idxBadge">—</span></div>
+      <div class="nav-foot-row"><span><span class="status-dot pend" id="idxDot"></span>Index Actor</span><span class="mono" id="idxBadge">—</span></div>
       <div class="nav-foot-row"><span><span class="status-dot ok"></span>Packages</span><span class="mono" id="groupsBadge">—</span></div>
     </div>
   </aside>
@@ -495,7 +496,7 @@ function renderHaltedTable(rows) {
       <tbody>
         \${rows.map((r) => \`
           <tr data-open-run="\${esc(r.id)}" data-open-binding="\${esc(r.binding || "")}">
-            <td class="mono" style="color:var(--cf-blue);font-weight:600">\${esc(r.id)}</td>
+            <td class="mono" style="color:var(--terse-lime);font-weight:600">\${esc(r.id)}</td>
             <td><span class="kind rpc">\${esc(r.binding || "RESONATE")}</span></td>
             <td class="mono">\${esc(r.func || "(promise)")}</td>
             <td class="mono" style="color:var(--err);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">\${esc(r.last_error || "Halted")}</td>
@@ -509,7 +510,7 @@ function renderHaltedTable(rows) {
 }
 
 function renderRunsTable(rows, showWait = false) {
-  if (!rows.length) return '<div class="empty">No matching workflows in D1 index.</div>';
+  if (!rows.length) return '<div class="empty">No matching workflows in Index Actor.</div>';
   const now = Date.now();
   return \`
     <table>
@@ -517,7 +518,7 @@ function renderRunsTable(rows, showWait = false) {
       <tbody>
         \${rows.map((r) => \`
           <tr data-open-run="\${esc(r.id)}" data-open-binding="\${esc(r.binding || "")}">
-            <td class="mono" style="color:var(--cf-blue);font-weight:600">\${esc(r.id)}</td>
+            <td class="mono" style="color:var(--terse-lime);font-weight:600">\${esc(r.id)}</td>
             <td><span class="kind rpc">\${esc(r.binding || "RESONATE")}</span></td>
             <td class="mono">\${esc(r.func || "(promise)")}</td>
             <td>\${r.task_state === "halted" ? '<span class="pill rejected"><span class="status-dot err" style="margin:0"></span>halted</span>' : pill(r.state)}</td>
@@ -606,7 +607,7 @@ async function renderRuns(seq = ++app.renderSeq) {
     <div class="page-head">
       <div>
         <h1 class="page-title">Workflows</h1>
-        <div class="page-sub">\${total} matching Durable Objects from D1 index</div>
+        <div class="page-sub">\${total} matching Durable Actors from Index Actor</div>
       </div>
     </div>
     <div class="card">
@@ -713,7 +714,7 @@ async function renderFunctions(seq = ++app.renderSeq) {
     <div class="page-head">
       <div>
         <h1 class="page-title">Functions</h1>
-        <div class="page-sub">Packages and registered functions discovered via __resonate_v1_meta, merged with live D1 stats</div>
+        <div class="page-sub">Packages and registered functions discovered via __resonate_v1_meta, merged with live Index Actor stats</div>
       </div>
     </div>
     \${pkgCards || '<div class="card"><div class="empty">No packages configured.</div></div>'}
@@ -754,7 +755,7 @@ async function renderDetail(seq = ++app.renderSeq) {
   const res = await fetch("/api/runs/" + encodeURIComponent(app.runId) + q);
   if (seq !== app.renderSeq) return;
   if (!res.ok) {
-    page.innerHTML = '<div class="card"><div class="empty">Durable Object not found for <span class="mono">' + esc(app.runId) + "</span>.</div></div>";
+    page.innerHTML = '<div class="card"><div class="empty">Durable Actor not found for <span class="mono">' + esc(app.runId) + "</span>.</div></div>";
     return;
   }
   const { binding, promise, trace, task } = await res.json();
@@ -767,7 +768,8 @@ async function renderDetail(seq = ++app.renderSeq) {
   const prevSettleEl = document.getElementById("settleVal");
   const prevSettleFocus = document.activeElement === prevSettleEl ? { start: prevSettleEl.selectionStart, end: prevSettleEl.selectionEnd } : null;
   if (prevSettleEl && app.selectedSpanId) app.settleDrafts[app.selectedSpanId] = prevSettleEl.value;
-  const now = Date.now();
+  // Once the root settles, nothing is awaiting its children: freeze the timeline at that moment.
+  const now = promise.settledAt ?? Date.now();
   const rootSpan = spans.find((s) => s.spanId === promise.id) || spans[0];
   const minT = spans.length ? Math.min(...spans.map((s) => s.startTime)) : promise.createdAt;
   const maxT = spans.length ? Math.max(...spans.map((s) => s.finishTime ?? now), minT + 1) : Math.max(promise.settledAt ?? now, minT + 1);
@@ -779,7 +781,7 @@ async function renderDetail(seq = ++app.renderSeq) {
 
   page.innerHTML = \`
     <div class="card" style="padding:16px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-      \${parentOrigin ? '<button class="btn sm" id="goParent">← Parent DO</button>' : ""}
+      \${parentOrigin ? '<button class="btn sm" id="goParent">← Parent Actor</button>' : ""}
       <div style="flex:1">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <span class="kind rpc">\${esc(binding || "RESONATE")}</span>
@@ -788,11 +790,11 @@ async function renderDetail(seq = ++app.renderSeq) {
           \${task ? '<span class="kind ' + (task.state === "halted" ? "promise" : "run") + '">task: ' + esc(task.state) + (task.retries ? " (retries " + task.retries + "/" + task.retryLimit + ")" : "") + "</span>" : ""}
         </div>
         <div style="font-size:12px;color:var(--muted);margin-top:4px">
-          Live Durable Object state · Function <b class="mono" style="color:var(--ink)">\${esc(promise.param?.func || "(promise)")}</b> · Duration <b class="mono" style="color:var(--ink)">\${esc(fmtDur((promise.settledAt ?? now) - promise.createdAt))}</b> · \${spans.length} spans
+          Live Durable Actor state · Function <b class="mono" style="color:var(--ink)">\${esc(promise.param?.func || "(promise)")}</b> · Duration <b class="mono" style="color:var(--ink)">\${esc(fmtDur((promise.settledAt ?? now) - promise.createdAt))}</b> · \${spans.length} spans
         </div>
         \${task?.lastError ? '<div class="mono" style="font-size:12px;color:var(--err);margin-top:6px">Last error: ' + esc(task.lastError) + "</div>" : ""}
       </div>
-      \${promise.state === "pending" && task && task.state !== "halted" ? '<button class="btn sm" id="haltBtn" style="color:var(--err);border-color:#f3c5c9">Halt</button>' : ""}
+      \${promise.state === "pending" && task && task.state !== "halted" ? '<button class="btn sm err" id="haltBtn">Halt</button>' : ""}
       \${task && task.state === "halted" ? '<button class="btn sm primary" id="continueBtn">Continue</button>' : ""}
     </div>
 
@@ -800,7 +802,7 @@ async function renderDetail(seq = ++app.renderSeq) {
       <div class="card">
         <div class="card-head">
           <span class="card-title">Execution Timeline</span>
-          <span style="font-size:11px;color:var(--muted)">\${spans.some((s) => s.state === "pending") ? "● Polling live DO" : "Settled"}</span>
+          <span style="font-size:11px;color:var(--muted)">\${spans.some((s) => s.state === "pending") ? "● Polling live Actor" : "Settled"}</span>
         </div>
         <div class="wf-head">
           <div>Operation &amp; Spans</div>
@@ -819,7 +821,7 @@ async function renderDetail(seq = ++app.renderSeq) {
               <div class="wf-label" style="padding-left:\${10 + depth * 16}px">
                 <span class="kind \${esc(s.kind)}">\${esc(s.kind)}</span>
                 <span class="op">\${esc(s.operation)}</span>
-                \${s.peerSpanId ? '<button class="link-pill" data-open-do="' + esc(s.peerSpanId) + '" data-open-binding="' + esc(s.peerBinding || "") + '">Open ' + esc(s.peerBinding || "DO") + " →</button>" : ""}
+                \${s.peerSpanId ? '<button class="link-pill" data-open-do="' + esc(s.peerSpanId) + '" data-open-binding="' + esc(s.peerBinding || "") + '">Open ' + esc(s.peerBinding || "Actor") + " →</button>" : ""}
                 <span class="sid">\${esc(shortId)}</span>
               </div>
               <div class="track">
@@ -900,7 +902,7 @@ async function renderDetail(seq = ++app.renderSeq) {
 
 function renderSpanInspector(s) {
   const dur = s.finishTime != null ? fmtDur(s.finishTime - s.startTime) : "running";
-  const settleable = s.state === "pending" && s.kind !== "rpc";
+  const settleable = s.state === "pending" && (s.kind === "promise" || s.kind === "sleep");
   const draft = app.settleDrafts[s.spanId] ?? '"yes"';
   return \`
     <div class="kv">
